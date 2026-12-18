@@ -48,6 +48,8 @@ export function activateWaitingWorker(worker: ServiceWorker) {
   worker.postMessage({ type: "SKIP_WAITING" });
 }
 
+let swListenersAttached = false;
+
 export function registerServiceWorker(onUpdateAvailable?: (waiting: ServiceWorker) => void) {
   if (typeof window === "undefined") return;
   if (!("serviceWorker" in navigator)) return;
@@ -59,7 +61,7 @@ export function registerServiceWorker(onUpdateAvailable?: (waiting: ServiceWorke
     );
   };
 
-  window.addEventListener("load", () => {
+  const doRegister = () => {
     navigator.serviceWorker
       .register("/sw.js")
       .then((registration) => {
@@ -88,21 +90,38 @@ export function registerServiceWorker(onUpdateAvailable?: (waiting: ServiceWorke
       .catch((err) => {
         console.warn("[SW] Service worker registration failed:", err);
       });
+  };
 
-    // Reload once the new SW takes control so the page is served by it.
-    let refreshing = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (refreshing) return;
-      refreshing = true;
-      window.location.reload();
-    });
+  // Register immediately if the window `load` event has already fired (e.g.
+  // when a hydrated client component mounts after load), otherwise wait for it.
+  if (document.readyState === "complete") {
+    doRegister();
+  } else {
+    window.addEventListener("load", doRegister, { once: true });
+  }
 
-    // The service worker asks open pages to flush the trade queue (#424).
-    navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "SYNC_TRADE_QUEUE") {
-        window.dispatchEvent(new Event(SYNC_TRADE_QUEUE_EVENT));
-      }
-    });
+  // Guard against duplicate listeners from repeated calls (e.g. React
+  // StrictMode double-effects in development).
+  if (swListenersAttached) return;
+  swListenersAttached = true;
+
+  // Reload once the new SW takes control so the page is served by it.
+  // Only reload when a previous controller existed, so the first-ever SW
+  // install (which claims the page) does not trigger an unexpected reload.
+  let refreshing = false;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshing) return;
+    if (!hadController) return;
+    refreshing = true;
+    window.location.reload();
+  });
+
+  // The service worker asks open pages to flush the trade queue (#424).
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type === "SYNC_TRADE_QUEUE") {
+      window.dispatchEvent(new Event(SYNC_TRADE_QUEUE_EVENT));
+    }
   });
 
   // Ask for a background sync when the network returns. Browsers without
@@ -124,31 +143,13 @@ export function registerServiceWorker(onUpdateAvailable?: (waiting: ServiceWorke
 /**
  * Navigation fallback for offline users.
  *
- * When a navigation request fails because the network is unavailable, the
- * service worker serves the branded `/offline.html` page instead of the
- * browser's default network error. This is a no-op when the SW is not
- * supported or not yet controlling the page.
+ * Offline navigation is handled entirely by the service worker: when a
+ * navigation request fails because the network is unavailable, `sw.js`
+ * serves the branded `/offline.html` page instead of the browser's default
+ * network error. The SW does not emit a `NAVIGATION_OFFLINE` message, so no
+ * page-side listener is required. This function is retained as a no-op for
+ * backwards compatibility with existing callers.
  */
 export function registerOfflineNavigationFallback() {
-  if (typeof window === "undefined") return;
-  if (!("serviceWorker" in navigator)) return;
-
-  const OFFLINE_URL = "/offline.html";
-
-  const handleOffline = () => {
-    if (window.location.pathname === OFFLINE_URL) return;
-    window.location.assign(OFFLINE_URL);
-  };
-
-  window.addEventListener("offline", () => {
-    // Only redirect on navigation failures, not while the user is active.
-    if (navigator.onLine) return;
-  });
-
-  navigator.serviceWorker.addEventListener("message", (event) => {
-    const data = event.data as { type?: string } | undefined;
-    if (data?.type === "NAVIGATION_OFFLINE") {
-      handleOffline();
-    }
-  });
+  // Intentionally empty: offline navigation is served by the service worker.
 }

@@ -4,6 +4,7 @@ const API_CACHE_PREFIX = "amana-api-cache-";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const API_CACHE_NAME = `${API_CACHE_PREFIX}${CACHE_VERSION}`;
 const API_CACHE_TTL_MS = 5 * 60 * 1000;
+const API_CACHE_MAX_ENTRIES = 100;
 const OFFLINE_URL = "/offline.html";
 const STATIC_ASSET_PATTERN = /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|otf|webp|avif)$/;
 
@@ -22,9 +23,6 @@ if (typeof swScope.addEventListener === "function") {
         return cache.addAll(STATIC_ASSETS);
       })
     );
-    if (typeof swScope.skipWaiting === "function") {
-      swScope.skipWaiting();
-    }
   });
 
   swScope.addEventListener("activate", (event) => {
@@ -94,6 +92,12 @@ function handleFetch(event) {
   }
 
   const url = new URL(request.url);
+
+  // Cross-origin requests (Stellar RPC, Horizon, Pinata/IPFS, etc.) must bypass
+  // the service worker entirely so we never interfere with their CORS/status/binary semantics.
+  if (typeof swScope.location !== "undefined" && url.origin !== swScope.location.origin) {
+    return;
+  }
 
   // Commodity metadata rarely changes: serve the cached copy at once and refresh it in the background (#427).
   if (url.pathname.startsWith("/api/v1/commodities")) {
@@ -185,6 +189,13 @@ async function staleWhileRevalidate(request) {
   return cached || network;
 }
 
+async function trimApiCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= API_CACHE_MAX_ENTRIES) return;
+  const excess = keys.length - API_CACHE_MAX_ENTRIES;
+  await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+}
+
 async function networkFirstWithCache(request) {
   // Non-GET requests (e.g. POST mutations, CORS preflight OPTIONS, PUT, DELETE):
   // The Cache API only supports GET requests. Calling cache.put with non-GET throws TypeError.
@@ -206,16 +217,18 @@ async function networkFirstWithCache(request) {
     if (response.ok && request.method === "GET") {
       const cache = await caches.open(API_CACHE_NAME);
       const cloned = response.clone();
-      const body = await cloned.text();
-      cache.put(
+      const body = await cloned.arrayBuffer();
+      const headers = new Headers(cloned.headers);
+      headers.set("x-amana-cache-time", String(Date.now()));
+      await cache.put(
         request,
         new Response(body, {
-          headers: {
-            ...Object.fromEntries(cloned.headers.entries()),
-            "x-amana-cache-time": String(Date.now()),
-          },
+          status: cloned.status,
+          statusText: cloned.statusText,
+          headers,
         })
       );
+      await trimApiCache(cache);
     }
     return response;
   } catch {
@@ -259,6 +272,5 @@ if (typeof module !== "undefined" && module.exports) {
     CACHE_VERSION,
     CACHE_NAME,
     API_CACHE_NAME,
-    OFFLINE_URL,
   };
 }
