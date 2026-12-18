@@ -146,7 +146,7 @@ export function ModalContent({
             new CustomEvent("modal-escape", { bubbles: false }),
           );
           const closeButton = node.querySelector<HTMLElement>(
-            "[data-modal-close]",
+            "[data-modal-close], [data-modal-close-fallback]",
           );
           closeButton?.click();
         }}
@@ -160,7 +160,14 @@ export function ModalContent({
           >
             <X size={18} />
           </Dialog.Close>
-        ) : null}
+        ) : (
+          <Dialog.Close
+            data-modal-close-fallback=""
+            hidden
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+        )}
         {children}
       </Dialog.Content>
     </ModalPortal>
