@@ -131,7 +131,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Test
-        run: pnpm test --ci --json
+        run: pnpm test --ci --coverage --json
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v7
