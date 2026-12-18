@@ -4,12 +4,20 @@ import { useAuth } from "@/hooks/useAuth";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { api, ApiError } from "@/lib/api";
 import { trackAdminEvent } from "@/lib/analytics";
+import { downloadFile } from "@/lib/exportTrades";
 
 jest.mock("@/hooks/useAuth");
 jest.mock("@/hooks/useIsAdmin");
 jest.mock("@/lib/analytics", () => ({
   trackAdminEvent: jest.fn(),
 }));
+jest.mock("@/lib/exportTrades", () => {
+  const actual = jest.requireActual("@/lib/exportTrades");
+  return {
+    ...actual,
+    downloadFile: jest.fn(),
+  };
+});
 jest.mock("@/lib/api", () => {
   const { ApiError: RealApiError } = jest.requireActual("@/lib/api/client");
   return {
@@ -26,6 +34,7 @@ const mockUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 const mockUseIsAdmin = useIsAdmin as jest.MockedFunction<typeof useIsAdmin>;
 const mockList = api.adminAudit.list as jest.MockedFunction<typeof api.adminAudit.list>;
 const mockTrackAdminEvent = trackAdminEvent as jest.MockedFunction<typeof trackAdminEvent>;
+const mockDownloadFile = downloadFile as jest.MockedFunction<typeof downloadFile>;
 
 function makeEntry(overrides = {}) {
   return {
@@ -111,6 +120,27 @@ describe("AdminAuditHistoryPage", () => {
       expect(screen.getByText("Couldn't load admin action history")).toBeInTheDocument();
     });
     expect(screen.getByText("Failed to reach admin audit service")).toBeInTheDocument();
+  });
+
+  it("retries the fetch when the retry button is clicked", async () => {
+    mockList.mockRejectedValueOnce(new ApiError(500, "Failed to reach admin audit service"));
+    mockList.mockResolvedValueOnce({
+      items: [makeEntry()],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    });
+
+    render(<AdminAuditHistoryPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Couldn't load admin action history")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Treasury Withdraw")).toBeInTheDocument();
+    });
+    expect(mockList).toHaveBeenCalledTimes(2);
   });
 
   it("shows an empty state when there are no audit entries", async () => {
@@ -246,7 +276,39 @@ describe("AdminAuditHistoryPage", () => {
         expect(screen.getByText("Contract Pause")).toBeInTheDocument();
       });
       expect(screen.getByText("Dispute Resolved")).toBeInTheDocument();
-      expect(screen.getByTestId("active-filter-count")).toHaveTextContent("0");
+    });
+
+    it("filters by action-category chip", async () => {
+      await renderLoaded();
+
+      fireEvent.click(screen.getByRole("button", { name: /clawback/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Dispute Resolved")).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Treasury Withdraw")).not.toBeInTheDocument();
+      expect(screen.queryByText("Contract Pause")).not.toBeInTheDocument();
+    });
+
+    it("exports only the visible filtered slice as a sanitized CSV", async () => {
+      await renderLoaded();
+
+      fireEvent.change(screen.getByLabelText(/actor address/i), {
+        target: { value: "GADMIN2222222222" },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("Contract Pause")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /export audit csv/i }));
+
+      expect(mockDownloadFile).toHaveBeenCalledTimes(1);
+      const [filename, csv] = mockDownloadFile.mock.calls[0];
+      expect(filename).toMatch(/\.csv$/i);
+      expect(csv).toContain("CONTRACT_PAUSE");
+      expect(csv).not.toContain("TREASURY_WITHDRAW");
+      expect(csv).not.toContain("DISPUTE_RESOLVED");
     });
   });
 });

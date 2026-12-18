@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useId, useMemo, useState } from "react";
+import { stellarExplorerTxUrl } from "@/lib/links";
+import { getEventPresentation, type EventSeverityTone } from "@/lib/trade/eventPresentation";
 
 export type EscrowTimelineStatus = "completed" | "active" | "pending";
 
@@ -11,6 +13,12 @@ export interface EscrowTimelineEvent {
   description?: string;
   actor?: string;
   status?: EscrowTimelineStatus;
+  /** Canonical Soroban event name or topic code (e.g. "TRDCRT"). */
+  eventName?: string;
+  /** Transaction hash for linking to StellarExpert. */
+  txHash?: string;
+  /** Optional event payload used by the detail formatter. */
+  data?: Record<string, unknown>;
 }
 
 export interface EscrowTimelineProps {
@@ -43,18 +51,48 @@ const DOT_CLASS: Record<EscrowTimelineStatus, string> = {
   pending: "bg-border-default",
 };
 
+const TONE_CLASS: Record<EventSeverityTone, string> = {
+  neutral: "text-text-muted",
+  info: "text-accent-blue",
+  success: "text-accent-emerald",
+  warning: "text-gold",
+  danger: "text-accent-red",
+};
+
 function EventRow({ event }: { event: EscrowTimelineEvent }) {
   const status = event.status ?? "completed";
+  const presentation = event.eventName ? getEventPresentation(event.eventName, event.data) : null;
+  const title = presentation?.title ?? event.title;
+  const detail = presentation?.formatDetail(event.data) || event.description;
+  const txUrl = event.txHash ? stellarExplorerTxUrl(event.txHash) : null;
+
   return (
     <li className="flex gap-3" data-testid="escrow-timeline-event">
       <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${DOT_CLASS[status]}`} />
       <div className="min-w-0">
-        <p className="text-sm font-medium text-text-primary">{event.title}</p>
+        <p className="text-sm font-medium text-text-primary">
+          {presentation && (
+            <span aria-hidden="true" className={`mr-1 ${TONE_CLASS[presentation.tone]}`}>
+              {presentation.icon}
+            </span>
+          )}
+          {title}
+        </p>
         <p className="text-xs text-text-muted">
           <time dateTime={event.timestamp}>{formatTimestamp(event.timestamp)}</time>
           {event.actor ? ` · ${event.actor}` : null}
         </p>
-        {event.description && <p className="mt-1 text-xs text-text-secondary">{event.description}</p>}
+        {detail && <p className="mt-1 text-xs text-text-secondary">{detail}</p>}
+        {txUrl && (
+          <a
+            href={txUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-1 inline-block text-xs font-medium text-gold underline-offset-2 hover:underline"
+          >
+            View transaction ↗
+          </a>
+        )}
       </div>
     </li>
   );

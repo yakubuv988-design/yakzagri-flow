@@ -17,10 +17,19 @@ import { SkeletonList } from "@/components/ui/SkeletonList";
 import { Button } from "@/components/ui/Button";
 import { VirtualizedList } from "@/components/ui/VirtualizedList";
 import { formatDateTime } from "@/lib/i18n/format";
+import { tradesToCsv, downloadFile } from "@/lib/exportTrades";
 
 const PAGE_SIZE = 20;
 const AUDIT_ROW_HEIGHT = 120;
 const VIRTUALIZE_THRESHOLD = 50;
+
+const ACTION_CATEGORIES: { label: string; match: (action: string) => boolean }[] = [
+  { label: "All", match: () => true },
+  { label: "Clawback", match: (action) => action.toUpperCase().includes("CLAWBACK") },
+  { label: "Mediator", match: (action) => action.toUpperCase().includes("MEDIATOR") },
+  { label: "Fee Update", match: (action) => action.toUpperCase().includes("FEE") },
+  { label: "Timelock", match: (action) => action.toUpperCase().includes("TIMELOCK") },
+];
 
 function formatTimestamp(dateString: string): string {
   return formatDateTime(dateString);
@@ -49,6 +58,7 @@ export default function AdminAuditHistoryPage() {
 
   const [actorAddress, setActorAddress] = useState("");
   const [actionType, setActionType] = useState("");
+  const [actionCategory, setActionCategory] = useState("All");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
@@ -62,8 +72,12 @@ export default function AdminAuditHistoryPage() {
     const actorQuery = actorAddress.trim().toLowerCase();
     const start = startDate ? new Date(`${startDate}T00:00:00`).getTime() : null;
     const end = endDate ? new Date(`${endDate}T23:59:59.999`).getTime() : null;
+    const category = ACTION_CATEGORIES.find((c) => c.label === actionCategory) ?? ACTION_CATEGORIES[0];
 
     return entries.filter((entry) => {
+      if (!category.match(entry.action)) {
+        return false;
+      }
       if (actorQuery && !entry.actorAddress.toLowerCase().includes(actorQuery)) {
         return false;
       }
@@ -84,45 +98,35 @@ export default function AdminAuditHistoryPage() {
       }
       return true;
     });
-  }, [entries, actorAddress, actionType, startDate, endDate]);
+  }, [entries, actorAddress, actionType, actionCategory, startDate, endDate]);
 
   const activeFilterCount =
     (actorAddress.trim() ? 1 : 0) +
     (actionType ? 1 : 0) +
+    (actionCategory !== "All" ? 1 : 0) +
     (startDate ? 1 : 0) +
     (endDate ? 1 : 0);
 
   const clearFilters = useCallback(() => {
     setActorAddress("");
     setActionType("");
+    setActionCategory("All");
     setStartDate("");
     setEndDate("");
   }, []);
 
   const exportCsv = useCallback(() => {
-    const header = ["id", "action", "actorAddress", "targetReference", "note", "createdAt"];
-    const escapeCell = (value: unknown): string => {
-      const str = value === null || value === undefined ? "" : String(value);
-      if (/[",\n\r]/.test(str)) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-    const rows = filteredEntries.map((entry) =>
-      [entry.id, entry.action, entry.actorAddress, entry.targetReference, entry.note, entry.createdAt]
-        .map(escapeCell)
-        .join(","),
+    const csv = tradesToCsv(
+      filteredEntries.map((entry) => ({
+        id: entry.id,
+        action: entry.action,
+        actorAddress: entry.actorAddress,
+        targetReference: entry.targetReference ?? "",
+        note: entry.note ?? "",
+        createdAt: entry.createdAt,
+      })) as unknown as Parameters<typeof tradesToCsv>[0],
     );
-    const csv = [header.join(","), ...rows].join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "admin-audit-log.csv";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadFile(csv, "admin-audit-log.csv");
   }, [filteredEntries]);
 
   const fetchAuditHistory = useCallback(async () => {
@@ -239,112 +243,106 @@ export default function AdminAuditHistoryPage() {
 
   return (
     <div className="px-6 py-8 max-w-6xl mx-auto" data-testid="admin-audit-page">
-      <Breadcrumbs items={breadcrumbs} className="mb-3" />
+      <Breadcrumbs items={breadcrumbs} />
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-3xl font-bold text-text-primary">{translateCopy("ui.admin_action_history_ca3d545")}</h1>
-        <Button variant="secondary" size="sm" onClick={exportCsv} disabled={filteredEntries.length === 0}>
-          Export CSV
+        <h2 className="text-3xl font-bold text-text-primary">{translateCopy("ui.admin_action_history_ca3d545")}</h2>
+        <Button variant="secondary" onClick={exportCsv} disabled={filteredEntries.length === 0}>
+          Export Audit CSV
         </Button>
       </div>
 
-      <div className="mb-6 p-4 bg-bg-elevated rounded-lg border border-border-default" data-testid="audit-filters">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <label className="flex flex-col gap-1 text-sm text-text-secondary">
-            <span>Actor address</span>
-            <input
-              type="text"
-              value={actorAddress}
-              onChange={(e) => setActorAddress(e.target.value)}
-              placeholder="Search wallet address"
-              className="px-3 py-2 rounded-md border border-border-default bg-bg-base text-text-primary"
-              data-testid="filter-actor-address"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm text-text-secondary">
-            <span>Action type</span>
-            <select
-              value={actionType}
-              onChange={(e) => setActionType(e.target.value)}
-              className="px-3 py-2 rounded-md border border-border-default bg-bg-base text-text-primary"
-              data-testid="filter-action-type"
-            >
-              <option value="">All actions</option>
-              {actionTypes.map((action) => (
-                <option key={action} value={action}>
-                  {formatAction(action)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-sm text-text-secondary">
-            <span>Start date</span>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="px-3 py-2 rounded-md border border-border-default bg-bg-base text-text-primary"
-              data-testid="filter-start-date"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm text-text-secondary">
-            <span>End date</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="px-3 py-2 rounded-md border border-border-default bg-bg-base text-text-primary"
-              data-testid="filter-end-date"
-            />
-          </label>
-        </div>
-        <div className="flex items-center justify-between mt-4">
-          <span className="text-sm text-text-secondary" data-testid="active-filter-count">
-            {activeFilterCount} active {activeFilterCount === 1 ? "filter" : "filters"}
-          </span>
-          <Button variant="secondary" size="sm" onClick={clearFilters} disabled={activeFilterCount === 0}>
-            Clear filters
-          </Button>
-        </div>
+      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by action category">
+        {ACTION_CATEGORIES.map((category) => (
+          <button
+            key={category.label}
+            type="button"
+            onClick={() => setActionCategory(category.label)}
+            aria-pressed={actionCategory === category.label}
+            className={`px-3 py-1 rounded-full text-sm border ${
+              actionCategory === category.label
+                ? "bg-accent-primary text-white border-accent-primary"
+                : "bg-bg-elevated text-text-secondary border-border-default"
+            }`}
+          >
+            {category.label}
+          </button>
+        ))}
       </div>
 
-      {entries.length > VIRTUALIZE_THRESHOLD ? (
+      <div className="mb-6 flex flex-wrap items-end gap-4">
+        <label className="flex flex-col text-sm text-text-secondary">
+          Actor address
+          <input
+            type="text"
+            value={actorAddress}
+            onChange={(e) => setActorAddress(e.target.value)}
+            className="mt-1 px-3 py-2 rounded border border-border-default bg-bg-elevated text-text-primary"
+          />
+        </label>
+        <label className="flex flex-col text-sm text-text-secondary">
+          Action type
+          <select
+            value={actionType}
+            onChange={(e) => setActionType(e.target.value)}
+            className="mt-1 px-3 py-2 rounded border border-border-default bg-bg-elevated text-text-primary"
+          >
+            <option value="">All actions</option>
+            {actionTypes.map((type) => (
+              <option key={type} value={type}>
+                {formatAction(type)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col text-sm text-text-secondary">
+          Start date
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="mt-1 px-3 py-2 rounded border border-border-default bg-bg-elevated text-text-primary"
+          />
+        </label>
+        <label className="flex flex-col text-sm text-text-secondary">
+          End date
+          <input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="mt-1 px-3 py-2 rounded border border-border-default bg-bg-elevated text-text-primary"
+          />
+        </label>
+        {activeFilterCount > 0 && (
+          <Button variant="ghost" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        )}
+      </div>
+
+      {filteredEntries.length === 0 ? (
+        <div className="p-8 text-center text-text-secondary" data-testid="admin-audit-empty">
+          No audit entries match the current filters.
+        </div>
+      ) : filteredEntries.length > VIRTUALIZE_THRESHOLD ? (
         <VirtualizedList
-          items={entries}
-          rowHeight={AUDIT_ROW_HEIGHT}
-          maxHeight={Math.min(entries.length * AUDIT_ROW_HEIGHT, 600)}
-          keyExtractor={(entry) => String(entry.id)}
-          isEmpty={entries.length === 0}
-          emptyState={
-            <div className="text-center py-12 text-text-secondary">{translateCopy("ui.no_admin_actions_recorded_yet_98d002a")}</div>
-          }
+          items={filteredEntries}
+          itemHeight={AUDIT_ROW_HEIGHT}
           renderItem={renderEntry}
         />
-      ) : entries.length === 0 ? (
-        <div className="text-center py-12 text-text-secondary">{translateCopy("ui.no_admin_actions_recorded_yet_98d002a")}</div>
       ) : (
-        <div>{entries.map((entry) => <div key={entry.id}>{renderEntry(entry)}</div>)}</div>
+        <div>{filteredEntries.map((entry) => <div key={entry.id}>{renderEntry(entry)}</div>)}</div>
       )}
 
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 mt-8">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page === 1}
-          >
-            {translateCopy("ui.previous_50f9428")}
+        <div className="mt-6 flex items-center justify-center gap-4">
+          <Button variant="secondary" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
+            Previous
           </Button>
-          <span className="px-3 py-1 text-sm text-text-secondary">
-            {translateCopy("ui.page_fb06270")}{" "}{page} {translateCopy("ui.of_de04fa0")}{" "}{totalPages}
+          <span className="text-sm text-text-secondary">
+            Page {page} of {totalPages}
           </span>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page === totalPages}
-          >
-            {translateCopy("ui.next_bc98198")}
+          <Button variant="secondary" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>
+            Next
           </Button>
         </div>
       )}
