@@ -74,6 +74,8 @@ export interface CacheEntry<T> {
   data: T;
   /** Unix timestamp (ms) when the entry was written. */
   cachedAt: number;
+  /** Unix timestamp (ms) when the entry was last read (for true LRU eviction). */
+  lastAccessedAt?: number;
   /** True when cachedAt + TTL has elapsed but data is still served. */
   isStale: boolean;
 }
@@ -143,7 +145,7 @@ export function evictExpiredEntries(now = Date.now()): number {
 }
 
 /**
- * Evict the single least-recently-written cache entry to free space.
+ * Evict the single least-recently-used cache entry to free space.
  * Called when a write would exceed QUOTA_BYTES.
  */
 function evictLRU(): void {
@@ -157,8 +159,8 @@ function evictLRU(): void {
     try {
       const raw = localStorage.getItem(k);
       if (!raw) continue;
-      const parsed = JSON.parse(raw) as { cachedAt?: number };
-      const t = parsed.cachedAt ?? 0;
+      const parsed = JSON.parse(raw) as { cachedAt?: number; lastAccessedAt?: number };
+      const t = parsed.lastAccessedAt ?? parsed.cachedAt ?? 0;
       if (t < oldestTime) {
         oldestTime = t;
         oldestKey = k;
@@ -193,37 +195,84 @@ export function cacheWrite<T>(
 
   evictExpiredEntries();
 
+  const now = Date.now();
   const entry: CacheEntry<T> = {
     data,
-    cachedAt: Date.now(),
+    cachedAt: now,
+    lastAccessedAt: now,
     isStale: false,
   };
 
   const serialised = JSON.stringify(entry);
   const entryBytes = serialised.length * 2;
 
-  // Enforce quota: evict until there is room
-  let attempts = 0;
-  while (
-    getCacheUsageBytes() + entryBytes > QUOTA_BYTES &&
-    attempts < 100
-  ) {
-    evictLRU();
-    attempts++;
+  // Guard: a single payload larger than the entire quota can never fit.
+  // Fail cleanly without evicting valid cached entries.
+  if (entryBytes > QUOTA_BYTES) {
+    return;
+  }
+
+  // Collect namespace entries and byte lengths in a single pass, then evict
+  // least-recently-used entries until the new entry fits.
+  const targetKey = storageKey(domain, key);
+  const candidates: Array<{ key: string; bytes: number; lastUsed: number }> = [];
+  let totalBytes = 0;
+
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(STORAGE_PREFIX)) continue;
+    const raw = localStorage.getItem(k);
+    if (!raw) continue;
+    const bytes = raw.length * 2;
+    totalBytes += bytes;
+    if (k === targetKey) continue;
+    try {
+      const parsed = JSON.parse(raw) as { cachedAt?: number; lastAccessedAt?: number };
+      candidates.push({
+        key: k,
+        bytes,
+        lastUsed: parsed.lastAccessedAt ?? parsed.cachedAt ?? 0,
+      });
+    } catch {
+      candidates.push({ key: k, bytes, lastUsed: 0 });
+    }
+  }
+
+  // Account for replacing an existing entry at targetKey.
+  const existingRaw = localStorage.getItem(targetKey);
+  const existingBytes = existingRaw ? existingRaw.length * 2 : 0;
+  let projected = totalBytes - existingBytes + entryBytes;
+
+  if (projected > QUOTA_BYTES) {
+    candidates.sort((a, b) => a.lastUsed - b.lastUsed);
+    for (const c of candidates) {
+      if (projected <= QUOTA_BYTES) break;
+      localStorage.removeItem(c.key);
+      projected -= c.bytes;
+    }
+  }
+
+  if (projected > QUOTA_BYTES) {
+    // Still cannot fit even after evicting everything else.
+    return;
   }
 
   try {
-    localStorage.setItem(storageKey(domain, key), serialised);
+    localStorage.setItem(targetKey, serialised);
   } catch {
-    // localStorage full or blocked (e.g. private mode with full storage)
-    // Fail silently — the cache is best-effort
+    // QuotaExceededError or storage disabled — evict LRU and retry once.
+    evictLRU();
+    try {
+      localStorage.setItem(targetKey, serialised);
+    } catch {
+      // Give up silently; cache is best-effort.
+    }
   }
 }
 
 /**
- * Read a value from the cache.
- * Returns a hit (possibly stale) or a miss.
- * Recovers gracefully from corrupt storage by clearing the affected key.
+ * Read a value from the cache.  Returns the entry (possibly stale) and flags.
+ * Updates lastAccessedAt for LRU tracking.
  */
 export function cacheRead<T>(
   domain: CacheDomain,
@@ -233,28 +282,41 @@ export function cacheRead<T>(
     return { entry: null, isStale: false, isMiss: true };
   }
 
-  const raw = localStorage.getItem(storageKey(domain, key));
+  const k = storageKey(domain, key);
+  const raw = localStorage.getItem(k);
   if (!raw) {
     return { entry: null, isStale: false, isMiss: true };
   }
 
   try {
-    const entry = JSON.parse(raw) as CacheEntry<T>;
-
+    const parsed = JSON.parse(raw) as CacheEntry<T>;
     if (
-      typeof entry !== "object" ||
-      entry === null ||
-      typeof entry.cachedAt !== "number" ||
-      !("data" in entry)
+      !parsed ||
+      typeof parsed.cachedAt !== "number" ||
+      !("data" in parsed)
     ) {
       throw new Error("Malformed cache entry");
     }
 
-    const isStale = Date.now() - entry.cachedAt > TTL_MS[domain];
-    return { entry: { ...entry, isStale }, isStale, isMiss: false };
+    const ttl = TTL_MS[domain];
+    const isStale = Date.now() - parsed.cachedAt > ttl;
+
+    // Touch for LRU.
+    parsed.lastAccessedAt = Date.now();
+    try {
+      localStorage.setItem(k, JSON.stringify(parsed));
+    } catch {
+      // Best-effort touch.
+    }
+
+    return {
+      entry: { ...parsed, isStale },
+      isStale,
+      isMiss: false,
+    };
   } catch {
-    // Corruption — clear and treat as miss
-    localStorage.removeItem(storageKey(domain, key));
+    // Corruption recovery: clear this entry and report a miss.
+    localStorage.removeItem(k);
     return { entry: null, isStale: false, isMiss: true };
   }
 }
@@ -268,9 +330,9 @@ export function cacheInvalidate(domain: CacheDomain, key: string): void {
 }
 
 /**
- * Clear all cache entries for a domain.
+ * Invalidate all entries for a domain.
  */
-export function cacheClearDomain(domain: CacheDomain): void {
+export function cacheInvalidateDomain(domain: CacheDomain): void {
   if (!isBrowser()) return;
   const prefix = `${STORAGE_PREFIX}:${domain}:`;
   const toRemove: string[] = [];
@@ -281,77 +343,158 @@ export function cacheClearDomain(domain: CacheDomain): void {
   toRemove.forEach((k) => localStorage.removeItem(k));
 }
 
-/**
- * Clear every cache entry managed by this module.
- */
-export function cacheClearAll(): void {
-  if (!isBrowser()) return;
-  const toRemove: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k?.startsWith(STORAGE_PREFIX)) toRemove.push(k);
-  }
-  toRemove.forEach((k) => localStorage.removeItem(k));
+// ─── IndexedDB blob store (offline PoD video queue, #582) ────────────────────
+
+const OFFLINE_DB_NAME = "amana_offline_db";
+const OFFLINE_DB_VERSION = 1;
+const POD_VIDEO_STORE = "pod-video-blobs";
+
+/** Metadata persisted alongside each queued PoD video blob. */
+export interface PodVideoBlobRecord {
+  hash: string;
+  name: string;
+  type: string;
+  createdAt: number;
+  blob: Blob;
 }
 
-/**
- * Purge all user-scoped sensitive data from localStorage on explicit wallet
- * disconnect.  Removes the structured offline cache namespace plus the known
- * sensitive keys (offline queue, notification store, trade drafts, wallet
- * cache).  Best-effort and SSR-safe; missing keys are ignored.
- */
-export function purgeSensitiveStorage(): void {
-  if (!isBrowser()) return;
+function isIndexedDbAvailable(): boolean {
+  return typeof indexedDB !== "undefined";
+}
 
-  // Structured cache namespace (trades, notifications).
-  cacheClearAll();
-
-  // Known user-scoped keys.
-  for (const key of SENSITIVE_STORAGE_KEYS) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // Ignore storage errors — best-effort purge.
+function openOfflineDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (!isIndexedDbAvailable()) {
+      reject(new Error("IndexedDB unavailable"));
+      return;
     }
+    const request = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(POD_VIDEO_STORE)) {
+        db.createObjectStore(POD_VIDEO_STORE, { keyPath: "hash" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Failed to open offline DB"));
+  });
+}
+
+/**
+ * Check whether the origin has enough storage quota to persist a blob of
+ * `sizeBytes`.  Returns true when storage is sufficient (or when the browser
+ * cannot report quota, in which case we optimistically allow the write).
+ */
+export async function checkBlobQuota(sizeBytes: number): Promise<boolean> {
+  if (typeof navigator === "undefined" || !navigator.storage?.estimate) {
+    return true;
   }
-}
-
-// ─── Offline read helpers ────────────────────────────────────────────────────
-
-/**
- * Read the last-viewed trades list from the cache for offline use.
- */
-export function readCachedTradesList<T>(): CacheReadResult<T> {
-  return cacheRead<T>("trades_list", "all");
-}
-
-// ─── Large blob quota check ─────────────────────────────────────────────────
-
-/** Blobs above this size (for example dispute videos) need a quota check first (#429). */
-export const LARGE_BLOB_BYTES = 10 * 1024 * 1024; // 10 MB
-
-export type BlobQuotaCheck =
-  | { ok: true }
-  | { ok: false; reason: "insufficient_quota"; availableBytes: number };
-
-/**
- * Check whether a large blob fits in origin storage before writing it.
- * Small blobs, and browsers without storage estimates, pass. When the check
- * fails, callers should ask the user to compress the file or upload it
- * directly rather than attempting the write.
- */
-export async function checkBlobQuota(sizeBytes: number): Promise<BlobQuotaCheck> {
-  if (sizeBytes <= LARGE_BLOB_BYTES) return { ok: true };
-  if (typeof navigator === "undefined" || !navigator.storage?.estimate) return { ok: true };
-
   try {
-    const { quota = 0, usage = 0 } = await navigator.storage.estimate();
-    const availableBytes = Math.max(0, quota - usage);
-    if (availableBytes < sizeBytes) {
-      return { ok: false, reason: "insufficient_quota", availableBytes };
-    }
-    return { ok: true };
+    const { quota, usage } = await navigator.storage.estimate();
+    if (typeof quota !== "number" || typeof usage !== "number") return true;
+    return quota - usage >= sizeBytes;
   } catch {
-    return { ok: true };
+    return true;
   }
+}
+
+/**
+ * Persist a raw PoD video Blob in IndexedDB (no base64 inflation).
+ */
+export async function putPodVideoBlob(record: PodVideoBlobRecord): Promise<void> {
+  const db = await openOfflineDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(POD_VIDEO_STORE, "readwrite");
+      tx.objectStore(POD_VIDEO_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to store video blob"));
+      tx.onabort = () => reject(tx.error ?? new Error("Video blob transaction aborted"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Retrieve all queued PoD video blobs, oldest first.
+ */
+export async function getAllPodVideoBlobs(): Promise<PodVideoBlobRecord[]> {
+  const db = await openOfflineDb();
+  try {
+    const records = await new Promise<PodVideoBlobRecord[]>((resolve, reject) => {
+      const tx = db.transaction(POD_VIDEO_STORE, "readonly");
+      const req = tx.objectStore(POD_VIDEO_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as PodVideoBlobRecord[]) ?? []);
+      req.onerror = () => reject(req.error ?? new Error("Failed to read video blobs"));
+    });
+    return records.sort((a, b) => a.createdAt - b.createdAt);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Remove a single queued PoD video blob by hash.
+ */
+export async function deletePodVideoBlob(hash: string): Promise<void> {
+  const db = await openOfflineDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(POD_VIDEO_STORE, "readwrite");
+      tx.objectStore(POD_VIDEO_STORE).delete(hash);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to delete video blob"));
+      tx.onabort = () => reject(tx.error ?? new Error("Video blob delete aborted"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Purge all queued PoD video blobs (called on wallet disconnect).
+ */
+export async function purgePodVideoBlobs(): Promise<void> {
+  if (!isIndexedDbAvailable()) return;
+  try {
+    const db = await openOfflineDb();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(POD_VIDEO_STORE, "readwrite");
+        tx.objectStore(POD_VIDEO_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error("Failed to purge video blobs"));
+        tx.onabort = () => reject(tx.error ?? new Error("Video blob purge aborted"));
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Best-effort purge; never block sign-out.
+  }
+}
+
+/**
+ * Purge all sensitive user-scoped storage (localStorage keys + IndexedDB
+ * queued PoD video blobs).  Called on explicit wallet disconnect.
+ */
+export async function purgeSensitiveStorage(): Promise<void> {
+  if (isBrowser()) {
+    for (const key of SENSITIVE_STORAGE_KEYS) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    }
+    // Also clear namespaced cache entries.
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(STORAGE_PREFIX)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  }
+  await purgePodVideoBlobs();
 }
