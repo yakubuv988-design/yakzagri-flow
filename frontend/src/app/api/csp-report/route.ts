@@ -23,10 +23,25 @@ const MAX_PAYLOAD_BYTES = 16 * 1024;
 // which is acceptable for a report-only telemetry sink.
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 60;
+const MAX_RATE_BUCKETS = 10_000;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function evictExpiredBuckets(now: number): void {
+  for (const [k, b] of rateBuckets.entries()) {
+    if (b.resetAt <= now) {
+      rateBuckets.delete(k);
+    }
+  }
+  while (rateBuckets.size >= MAX_RATE_BUCKETS) {
+    const oldestKey = rateBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    rateBuckets.delete(oldestKey);
+  }
+}
 
 function isRateLimited(key: string): boolean {
   const now = Date.now();
+  evictExpiredBuckets(now);
   const bucket = rateBuckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
