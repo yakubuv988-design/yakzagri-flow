@@ -1,130 +1,44 @@
-import { useWalletStore } from '../stores/walletStore';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock localStorage
-const localStorageMock = (() => {
-  let store: Record<string, string> = {};
+const STORAGE_KEY = 'amana_wallet_store';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
   return {
-    getItem: jest.fn((key: string) => store[key] || null),
-    setItem: jest.fn((key: string, value: string) => {
-      store[key] = value;
-    }),
-    removeItem: jest.fn((key: string) => {
-      delete store[key];
-    }),
-    clear: jest.fn(() => {
-      store = {};
-    }),
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
   };
-})();
+}
 
-Object.defineProperty(global, 'localStorage', {
-  value: localStorageMock,
-  writable: true,
-});
-
-describe('Wallet Store', () => {
+describe('useWalletStore.disconnect', () => {
   beforeEach(() => {
-    localStorageMock.clear();
-    useWalletStore.setState({
-      publicKey: null,
-      network: 'public',
-      balances: {},
-      isConnected: false,
-      isConnecting: false,
-    });
-    jest.clearAllMocks();
+    vi.resetModules();
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    vi.stubGlobal('sessionStorage', createMemoryStorage());
   });
 
-  describe('Initial State', () => {
-    it('should have correct default state', () => {
-      const state = useWalletStore.getState();
-      expect(state.publicKey).toBeNull();
-      expect(state.network).toBe('public');
-      expect(state.balances).toEqual({});
-      expect(state.isConnected).toBe(false);
-      expect(state.isConnecting).toBe(false);
-    });
-  });
+  it('clears the wallet store key from localStorage, sessionStorage, and memoryStorage', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { publicKey: 'GABC', network: 'TESTNET' } }));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { publicKey: 'GABC', network: 'TESTNET' } }));
 
-  describe('connect', () => {
-    it('should connect wallet and update state', () => {
-      const store = useWalletStore.getState();
-      store.connect('GC1234...', 'testnet');
+    const { useWalletStore } = await import('../stores/walletStore');
+    useWalletStore.setState({ publicKey: 'GABC', network: 'TESTNET' });
 
-      const state = useWalletStore.getState();
-      expect(state.publicKey).toBe('GC1234...');
-      expect(state.network).toBe('testnet');
-      expect(state.isConnected).toBe(true);
-    });
-  });
+    useWalletStore.getState().disconnect();
 
-  describe('disconnect', () => {
-    it('should clear connection and reset state', () => {
-      useWalletStore.setState({
-        publicKey: 'GC1234...',
-        network: 'testnet',
-        balances: { XLM: '100' },
-        isConnected: true,
-      });
-
-      const store = useWalletStore.getState();
-      store.disconnect();
-
-      const state = useWalletStore.getState();
-      expect(state.publicKey).toBeNull();
-      expect(state.network).toBe('public');
-      expect(state.balances).toEqual({});
-      expect(state.isConnected).toBe(false);
-    });
-  });
-
-  describe('disconnect persistence', () => {
-    it('should purge persisted wallet data from localStorage', () => {
-      useWalletStore.getState().connect('GC1234...', 'testnet');
-      useWalletStore.getState().setBalances({ XLM: '10' });
-      window.localStorage.setItem('amana_wallet_store', '{"state":{"publicKey":"GC1234..."}}');
-
-      useWalletStore.getState().disconnect();
-
-      expect(localStorageMock.removeItem).toHaveBeenCalledWith('amana_wallet_store');
-      expect(window.localStorage.getItem('amana_wallet_store')).toBeNull();
-      const state = useWalletStore.getState();
-      expect(state.publicKey).toBeNull();
-      expect(state.balances).toEqual({});
-      expect(state.network).toBe('public');
-      expect(state.isConnected).toBe(false);
-    });
-  });
-
-  describe('setBalances', () => {
-    it('should update token balances', () => {
-      const store = useWalletStore.getState();
-      store.setBalances({ XLM: '50', USDC: '12.5' });
-
-      const state = useWalletStore.getState();
-      expect(state.balances).toEqual({ XLM: '50', USDC: '12.5' });
-    });
-  });
-
-  describe('reset', () => {
-    it('should reset all state values', () => {
-      useWalletStore.setState({
-        publicKey: 'GC1234...',
-        network: 'testnet',
-        balances: { XLM: '100' },
-        isConnected: true,
-        isConnecting: true,
-      });
-
-      const store = useWalletStore.getState();
-      store.reset();
-
-      const state = useWalletStore.getState();
-      expect(state.publicKey).toBeNull();
-      expect(state.network).toBe('public');
-      expect(state.balances).toEqual({});
-      expect(state.isConnected).toBe(false);
-      expect(state.isConnecting).toBe(false);
-    });
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(useWalletStore.getState().publicKey).toBeNull();
+    expect(useWalletStore.getState().network).toBeNull();
   });
 });

@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { useFreighterIdentity } from "@/hooks/useFreighterIdentity";
 import { SideNavBar } from "@/components/layout/SideNavBar";
+import { useUIStore } from "@/store/useUIStore";
 import { clsx } from "clsx";
 
 const ROUTES_WITH_OWN_SIDEBAR = ["/assets"];
@@ -15,6 +16,8 @@ interface AppSidebarProps {
 export function AppSidebar({ isOpen, onClose }: AppSidebarProps) {
   const pathname = usePathname();
   const { address, isAuthorized, connectWallet } = useFreighterIdentity();
+  const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
+  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
 
   const hasOwnSidebar = ROUTES_WITH_OWN_SIDEBAR.some(
     (route) => pathname === route || pathname?.startsWith(`${route}/`),
@@ -47,7 +50,8 @@ export function AppSidebar({ isOpen, onClose }: AppSidebarProps) {
             void connectWallet();
             onClose?.();
           }}
-          collapsed={false}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebar}
           walletAddress={address}
           onClose={onClose}
         />

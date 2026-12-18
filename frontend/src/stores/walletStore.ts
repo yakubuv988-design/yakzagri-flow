@@ -13,6 +13,7 @@ interface WalletState {
   reset: () => void;
 }
 
+const WALLET_STORAGE_KEY = 'amana_wallet_store';
 const memoryStorage = new Map<string, string>();
 
 /**
@@ -47,6 +48,23 @@ function resolveWalletStorage(): Storage {
   } as unknown as Storage;
 }
 
+/**
+ * Remove the persisted wallet session from every storage tier so a reload cannot
+ * rehydrate a stale wallet (#558). Each tier is cleared independently because a
+ * hardened browser may block one while allowing another.
+ */
+function clearWalletStorage(): void {
+  memoryStorage.delete(WALLET_STORAGE_KEY);
+  if (typeof window === 'undefined') return;
+  for (const pick of [() => window.localStorage, () => window.sessionStorage]) {
+    try {
+      pick().removeItem(WALLET_STORAGE_KEY);
+    } catch {
+      // storage unavailable; continue clearing the remaining tiers
+    }
+  }
+}
+
 export const useWalletStore = create<WalletState>()(
   persist(
     (set) => ({
@@ -66,8 +84,7 @@ export const useWalletStore = create<WalletState>()(
       },
 
       // One synchronous set clears the key, balances and network, so the persisted copy
-      // is rewritten without them (#420). Nothing calls this yet, and the top nav reads
-      // useFreighterIdentity, which has no disconnect.
+      // is rewritten without them (#420). Also purges every storage tier (#558).
       disconnect: () => {
         set({
           publicKey: null,
@@ -76,13 +93,7 @@ export const useWalletStore = create<WalletState>()(
           isConnected: false,
           isConnecting: false,
         });
-        try {
-          if (typeof window !== 'undefined') {
-            window.localStorage.removeItem('amana_wallet_store');
-          }
-        } catch {
-          // storage unavailable; in-memory state is already purged
-        }
+        clearWalletStorage();
       },
 
       setBalances: (balances: Record<string, string>) => {
@@ -100,7 +111,7 @@ export const useWalletStore = create<WalletState>()(
       },
     }),
     {
-      name: 'amana_wallet_store',
+      name: WALLET_STORAGE_KEY,
       storage: createJSONStorage(resolveWalletStorage),
       partialize: (state) => ({
         publicKey: state.publicKey,
