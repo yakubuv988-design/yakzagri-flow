@@ -211,3 +211,47 @@ describe("useCachedTrades — fetch error", () => {
     expect(result.current.isLoading).toBe(false);
   });
 });
+
+describe("useCachedTrades — deterministic SWR & invalidation edge cases", () => {
+  it("surfaces ApiError message when background revalidation fails", async () => {
+    setupOnline();
+    mockCacheRead.mockReturnValue(missResult());
+    mockTradesList.mockRejectedValue(new apiModule.ApiError(503, "Service unavailable"));
+
+    const { result } = renderHook(() => useCachedTrades());
+
+    await waitFor(() =>
+      expect(result.current.error).toBe("Service unavailable"),
+    );
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isRevalidating).toBe(false);
+  });
+
+  it("invalidates cache without calling API when invalidateAndRefetch runs offline", async () => {
+    setupOffline();
+    mockCacheRead.mockReturnValue(hitResult(MOCK_TRADES, false));
+
+    const { result } = renderHook(() => useCachedTrades());
+
+    await act(async () => {
+      result.current.invalidateAndRefetch();
+    });
+
+    expect(mockCacheInvalidate).toHaveBeenCalledWith(
+      "trades_list",
+      expect.any(String),
+    );
+    expect(mockTradesList).not.toHaveBeenCalled();
+  });
+
+  it("does not trigger network fetch when unauthenticated", () => {
+    mockUseOffline.mockReturnValue({ isOffline: false });
+    mockUseAuth.mockReturnValue({ token: null, isAuthenticated: false });
+    mockCacheRead.mockReturnValue(missResult());
+
+    const { result } = renderHook(() => useCachedTrades());
+
+    expect(mockTradesList).not.toHaveBeenCalled();
+    expect(result.current.data).toBeNull();
+  });
+});
