@@ -2,7 +2,7 @@
 import { t as translateCopy } from "@/lib/i18n";
 
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
@@ -105,7 +105,7 @@ function TradesTableSkeleton() {
   );
 }
 
-export default function TradesPage() {
+function TradesPageContent() {
   const { token, address, isAuthenticated } = useAuth();
   const { trackApiFailure, trackFunnelStep } = useAnalytics();
   const { addToast } = useToast();
@@ -116,6 +116,7 @@ export default function TradesPage() {
   const [activeRole, setActiveRole] = useState<TradeRole>(() => parseRole(searchParams.get("role")));
   const [page, setPage] = useState(() => parsePage(searchParams.get("page")));
   const [trades, setTrades] = useState<TradeResponse[]>([]);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -147,6 +148,8 @@ export default function TradesPage() {
   }
 
   useEffect(() => {
+    const controller = new AbortController();
+
     async function fetchTrades() {
       if (!isAuthenticated || !token) {
         setLoading(false);
@@ -157,14 +160,16 @@ export default function TradesPage() {
       setError(null);
 
       try {
-        const response = await api.trades.list(token, { page: 1, limit: PAGE_SIZE });
-        const allTrades = [...response.items];
-        for (let nextPage = 2; nextPage <= response.pagination.totalPages; nextPage += 1) {
-          const nextResponse = await api.trades.list(token, { page: nextPage, limit: PAGE_SIZE });
-          allTrades.push(...nextResponse.items);
-        }
-        setTrades(allTrades);
+        const response = await api.trades.list(token, {
+          page,
+          limit: PAGE_SIZE,
+          status: activeFilter === "all" ? undefined : activeFilter,
+        });
+        if (controller.signal.aborted) return;
+        setTrades(response.items);
+        setTotalPages(Math.max(1, response.pagination.totalPages));
       } catch (err) {
+        if (controller.signal.aborted) return;
         let errorMessage = "Failed to load trades";
         let status = 0;
 
@@ -178,12 +183,14 @@ export default function TradesPage() {
         trackApiFailure("/trades", status, { message: errorMessage });
         setError(errorMessage);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     fetchTrades();
-  }, [token, isAuthenticated, trackApiFailure]);
+
+    return () => controller.abort();
+  }, [token, isAuthenticated, page, activeFilter, trackApiFailure]);
 
   useEffect(() => {
     trackFunnelStep("trade_page_view", { filter: activeFilter, role: activeRole });
@@ -198,288 +205,157 @@ export default function TradesPage() {
       if (activeRole === "mediator") return isMediator(trade, address);
       return true;
     });
-  }, [trades, address, activeFilter, activeRole]);
+  }, [trades, activeFilter, activeRole, address]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredTrades.length / PAGE_SIZE));
-  const pagedTrades = filteredTrades.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  async function handleExport(format: "csv" | "json") {
+    if (!token) return;
+    try {
+      const exportRows: TradeResponse[] = [];
+      let exportPage = 1;
+      let exportTotalPages = 1;
+      do {
+        const response = await api.trades.list(token, {
+          page: exportPage,
+          limit: PAGE_SIZE,
+          status: activeFilter === "all" ? undefined : activeFilter,
+        });
+        exportRows.push(...response.items);
+        exportTotalPages = response.pagination.totalPages;
+        exportPage += 1;
+      } while (exportPage <= exportTotalPages);
 
-  function handleFilter(value: TradeStatus) {
-    setActiveFilter(value);
-    setPage(1);
-    updateQuery({ status: value, page: 1 });
-  }
+      const normalizedAddress = address?.toLowerCase();
+      const rows = exportRows.filter((trade) => {
+        if (activeRole === "buyer") return trade.buyerAddress.toLowerCase() === normalizedAddress;
+        if (activeRole === "seller") return trade.sellerAddress.toLowerCase() === normalizedAddress;
+        if (activeRole === "mediator") return isMediator(trade, address);
+        return true;
+      });
 
-  function handleRoleFilter(value: TradeRole) {
-    setActiveRole(value);
-    setPage(1);
-    updateQuery({ role: value, page: 1 });
-  }
-
-  function handlePageChange(nextPage: number) {
-    const clamped = Math.min(totalPages, Math.max(1, nextPage));
-    setPage(clamped);
-    updateQuery({ page: clamped });
-  }
-
-  function handleExport(format: "csv" | "json") {
-    const rows = filteredTrades.map((trade) => {
-      const isBuyer = trade.buyerAddress.toLowerCase() === address?.toLowerCase();
-      return {
-        tradeId: trade.tradeId,
-        role: isBuyer ? "buyer" : isMediator(trade, address) ? "mediator" : "seller",
-        counterparty: isBuyer ? trade.sellerAddress : trade.buyerAddress,
-        amountCngn: trade.amountCngn,
-        status: trade.status,
-        createdAt: trade.createdAt,
-      };
-    });
-
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    downloadTradesExport(rows, format, `trades-${timestamp}`);
-  }
-
-  function formatDate(dateString: string) {
-    return formatLocalizedDate(dateString);
-  }
-
-  function formatAddress(address: string) {
-    if (address.length <= 12) return address;
-    return `${address.slice(0, 6)}...${address.slice(-4)}`;
+      downloadTradesExport(rows, format);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to export trades";
+      addToast({ type: "error", message });
+    }
   }
 
   return (
-    <div className="px-6 py-8 max-w-6xl mx-auto">
-      {/*
-       * #445 — Shell is canonical: AppTopNav (layout.tsx) now includes Trades
-       * and highlights the active route, so this page no longer renders a
-       * duplicate "Trades" heading. The Create Trade action and filter tabs
-       * remain as page-specific controls within the single shell.
-       */}
-      <div className="flex items-center justify-end gap-2 mb-6">
-        <div className="hidden md:flex items-center gap-2 mr-2 border-r border-border-default pr-4">
-          <button
-            type="button"
-            onClick={() => addToast({ type: "success", title: "Success", message: "Trade completed successfully!" })}
-            className="px-3 py-1.5 rounded-md bg-status-success/10 border border-status-success/30 text-status-success text-xs font-medium hover:bg-status-success/20 transition-colors"
-          >
-            {translateCopy("ui.success_42a8f65")}
-          </button>
-          <button
-            type="button"
-            onClick={() => addToast({ type: "error", title: "Error", message: "Failed to complete trade." })}
-            className="px-3 py-1.5 rounded-md bg-status-danger/10 border border-status-danger/30 text-status-danger text-xs font-medium hover:bg-status-danger/20 transition-colors"
-          >
-            {translateCopy("ui.error_7f2f6a1")}
-          </button>
-          <button
-            type="button"
-            onClick={() => addToast({ type: "warning", title: "Warning", message: "Trade is disputed." })}
-            className="px-3 py-1.5 rounded-md bg-status-warning/10 border border-status-warning/30 text-status-warning text-xs font-medium hover:bg-status-warning/20 transition-colors"
-          >
-            {translateCopy("ui.warning_e9c4556")}
-          </button>
-          <button
-            type="button"
-            onClick={() => addToast({ type: "info", title: "Info", message: "New message received." })}
-            className="px-3 py-1.5 rounded-md bg-status-info/10 border border-status-info/30 text-status-info text-xs font-medium hover:bg-status-info/20 transition-colors"
-          >
-            {translateCopy("ui.info_4b631f6")}
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={() => handleExport("csv")}
-          className="px-3 py-1.5 rounded-md border border-border-default text-text-secondary text-xs font-medium hover:border-border-hover transition-colors"
-        >
-          Export CSV
-        </button>
-        <button
-          type="button"
-          onClick={() => handleExport("json")}
-          className="px-3 py-1.5 rounded-md border border-border-default text-text-secondary text-xs font-medium hover:border-border-hover transition-colors"
-        >
-          Export JSON
-        </button>
-        <Link href="/trades/create">
-          <Button variant="primary">{translateCopy("ui.create_trade_2747e94")}</Button>
-        </Link>
-      </div>
-
-      {/* Trade filters */}
-      <div className="mb-6 space-y-3">
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={translateCopy("ui.trade_role_filter")}>
-          <span className="mr-1 text-xs font-medium text-text-muted">{translateCopy("ui.role")}</span>
-          {ROLE_FILTERS.map((filter) => {
-            const isActive = activeRole === filter.value;
-            return (
-              <NavButton
-                key={filter.value}
-                type="button"
-                aria-pressed={isActive}
-                onClick={() => handleRoleFilter(filter.value)}
-                isActive={isActive}
-              >
-                {filter.label}
-              </NavButton>
-            );
-          })}
-        </div>
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={translateCopy("ui.trade_status_filter")}>
-          <span className="mr-1 text-xs font-medium text-text-muted">{translateCopy("ui.status")}</span>
-          {FILTERS.map((filter) => {
-            const isActive = activeFilter === filter.value;
-
-            return (
-              <NavButton
-                key={filter.value}
-                type="button"
-                aria-pressed={isActive}
-                onClick={() => handleFilter(filter.value)}
-                isActive={isActive}
-              >
-                {filter.label}
-              </NavButton>
-            );
-          })}
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">{translateCopy("trades.title", "Trades")}</h1>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" onClick={() => handleExport("csv")}>
+            Export CSV
+          </Button>
+          <Button variant="secondary" onClick={() => handleExport("json")}>
+            Export JSON
+          </Button>
         </div>
       </div>
 
-      {/* Loading state */}
-      {loading && <TradesTableSkeleton />}
+      <div className="flex flex-wrap gap-2">
+        {FILTERS.map((filter) => (
+          <Button
+            key={filter.value}
+            variant={activeFilter === filter.value ? "primary" : "secondary"}
+            onClick={() => {
+              setActiveFilter(filter.value);
+              setPage(1);
+              updateQuery({ status: filter.value, page: 1 });
+            }}
+          >
+            {filter.label}
+          </Button>
+        ))}
+      </div>
 
-      {/* Error state */}
-      {error && !loading && (
-        <div className="rounded-lg border border-status-danger/40 bg-status-danger/15 px-4 py-3 text-center">
-          <p className="text-status-danger text-sm">{error}</p>
+      <div className="flex flex-wrap gap-2">
+        {ROLE_FILTERS.map((filter) => (
+          <Button
+            key={filter.value}
+            variant={activeRole === filter.value ? "primary" : "secondary"}
+            onClick={() => {
+              setActiveRole(filter.value);
+              setPage(1);
+              updateQuery({ role: filter.value, page: 1 });
+            }}
+          >
+            {filter.label}
+          </Button>
+        ))}
+      </div>
+
+      {loading ? (
+        <TradesTableSkeleton />
+      ) : error ? (
+        <div className="rounded-lg border border-border-default bg-surface-0 p-6 text-center">
+          <p className="text-sm text-text-secondary">{error}</p>
+        </div>
+      ) : filteredTrades.length === 0 ? (
+        <div className="rounded-lg border border-border-default bg-surface-0 p-6 text-center">
+          <p className="text-sm text-text-secondary">
+            {activeRole === "all"
+              ? "No trades found."
+              : ROLE_EMPTY_MESSAGES[activeRole].body}
+          </p>
+        </div>
+      ) : (
+        <div className="rounded-lg border border-border-default overflow-hidden shadow-elev-1">
+          <div className="divide-y divide-border-default bg-surface-0">
+            {filteredTrades.map((trade) => (
+              <Link
+                key={trade.id}
+                href={`/trades/${trade.id}`}
+                className="grid grid-cols-5 gap-4 px-4 py-4 hover:bg-surface-1"
+              >
+                <span className="text-sm font-medium">#{trade.id}</span>
+                <span className="text-sm">{trade.buyerAddress.slice(0, 6)}…</span>
+                <span className="text-sm">{trade.sellerAddress.slice(0, 6)}…</span>
+                <TradeStatusBadge status={trade.status} />
+                <span className="text-sm text-text-secondary">
+                  {formatLocalizedDate(trade.createdAt)}
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Trade list */}
-      {!loading && !error && (
-        <>
-          {filteredTrades.length === 0 ? (
-            <div className="rounded-lg border border-border-default bg-surface-1 py-20 px-6 text-center shadow-elev-1">
-              {/* Icon */}
-              <div className="flex justify-center mb-6">
-                <div className="w-16 h-16 rounded-lg bg-surface-2 border border-border-default flex items-center justify-center">
-                  <svg
-                    className="w-8 h-8 text-text-muted"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                    strokeWidth="1.5"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
-                </div>
-              </div>
-
-              {/* Heading */}
-              <h3 className="text-xl font-semibold text-text-primary mb-3">
-                {trades.length === 0
-                  ? translateCopy("ui.no_trades_yet_c6ce989")
-                  : activeRole !== "all"
-                    ? ROLE_EMPTY_MESSAGES[activeRole].title
-                    : translateCopy("ui.no_trades_match_filters")}
-              </h3>
-
-              {/* Description */}
-              <p className="text-text-secondary text-sm mb-8 max-w-sm mx-auto leading-relaxed">
-                {trades.length === 0
-                  ? translateCopy("ui.get_started_by_creating_your_fir_a82b980")
-                  : activeRole !== "all"
-                    ? ROLE_EMPTY_MESSAGES[activeRole].body
-                    : translateCopy("ui.try_another_trade_filter")}
-              </p>
-
-              {/* CTA Button */}
-              {trades.length === 0 && (
-                <Link href="/trades/create">
-                  <Button variant="primary" size="lg">{translateCopy("ui.create_your_first_trade_4176121")}</Button>
-                </Link>
-              )}
-            </div>
-          ) : (
-            <div className="rounded-lg border border-border-default overflow-x-auto shadow-elev-1">
-              <table className="w-full min-w-176 text-sm">
-                <caption className="sr-only">Trades matching the selected filters</caption>
-                <thead>
-                  <tr className="border-b border-border-default bg-surface-1">
-                    <th scope="col" className="text-left px-4 py-3 text-text-muted font-medium">
-                      ID
-                    </th>
-                    <th scope="col" className="text-left px-4 py-3 text-text-muted font-medium">
-                      {translateCopy("ui.trade_counterparty")}
-                    </th>
-                    <th scope="col" className="text-left px-4 py-3 text-text-muted font-medium">
-                      {translateCopy("ui.amount_43dc853")}
-                    </th>
-                    <th scope="col" className="text-left px-4 py-3 text-text-muted font-medium">
-                      {translateCopy("ui.status")}
-                    </th>
-                    <th scope="col" className="text-left px-4 py-3 text-text-muted font-medium">
-                      Created
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-default">
-                  {pagedTrades.map((trade, index) => {
-                    const isBuyer = trade.buyerAddress.toLowerCase() === address?.toLowerCase();
-                    const counterparty = isBuyer ? trade.sellerAddress : trade.buyerAddress;
-                    return (
-                      <tr
-                        key={trade.tradeId}
-                        className={`${index % 2 === 0 ? "bg-surface-0" : "bg-surface-1"} hover:bg-surface-2 transition-colors`}
-                      >
-                        <th scope="row" className="px-4 py-3 text-left text-gold font-mono">
-                          <Link href={`/trades/${trade.tradeId}`} className="hover:underline underline-offset-4">
-                            {trade.tradeId.slice(0, 8)}...
-                          </Link>
-                        </th>
-                        <td className="px-4 py-3 text-text-secondary font-mono">
-                          {formatAddress(counterparty)}
-                        </td>
-                        <td className="px-4 py-3 text-text-primary">{trade.amountCngn} cNGN</td>
-                        <td className="px-4 py-3"><TradeStatusBadge status={trade.status} /></td>
-                        <td className="px-4 py-3 text-text-secondary">{formatDate(trade.createdAt)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between mt-6 text-sm text-text-secondary">
-              <span>
-                {translateCopy("ui.page_fb06270")}{" "}{page} {translateCopy("ui.of_de04fa0")}{" "}{totalPages}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handlePageChange(page - 1)}
-                  disabled={page === 1}
-                  className="px-3 py-1.5 rounded-md border border-border-default hover:border-border-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  {translateCopy("ui.previous_50f9428")}
-                </button>
-                <button
-                  onClick={() => handlePageChange(page + 1)}
-                  disabled={page === totalPages}
-                  className="px-3 py-1.5 rounded-md border border-border-default hover:border-border-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  {translateCopy("ui.next_bc98198")}
-                </button>
-              </div>
-            </div>
-          )}
-        </>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center gap-2">
+          <NavButton
+            disabled={page <= 1}
+            onClick={() => {
+              const nextPage = page - 1;
+              setPage(nextPage);
+              updateQuery({ page: nextPage });
+            }}
+          >
+            Previous
+          </NavButton>
+          <span className="text-sm text-text-secondary">
+            Page {page} of {totalPages}
+          </span>
+          <NavButton
+            disabled={page >= totalPages}
+            onClick={() => {
+              const nextPage = page + 1;
+              setPage(nextPage);
+              updateQuery({ page: nextPage });
+            }}
+          >
+            Next
+          </NavButton>
+        </div>
       )}
     </div>
+  );
+}
+
+export default function TradesPage() {
+  return (
+    <Suspense fallback={<TradesTableSkeleton />}>
+      <TradesPageContent />
+    </Suspense>
   );
 }
