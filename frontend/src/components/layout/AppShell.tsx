@@ -1,28 +1,24 @@
-"use client";
+import React from "react";
+import { AppTopNav } from "@/components/AppTopNav";
+import { AppSidebar } from "@/components/AppSidebar";
 
-import { useState } from "react";
-import { AppTopNav } from "@/components/layout/AppTopNav";
-import { AppSidebar } from "@/components/layout/AppSidebar";
-import { ConnectivityBanner } from "@/components/ui/ConnectivityBanner";
-import { NetworkMismatchBanner } from "@/components/wallet/NetworkMismatchBanner";
+interface AppShellProps {
+  children: React.ReactNode;
+}
 
-export function AppShell({ children }: { children: React.ReactNode }) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
+export function AppShell({ children }: AppShellProps) {
   return (
-    <div className="flex flex-col h-screen">
-      <ConnectivityBanner />
-      <NetworkMismatchBanner />
-      <AppTopNav
-        onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
-        isSidebarOpen={sidebarOpen}
-      />
-      <div className="flex flex-1 overflow-hidden">
-        <AppSidebar
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-        />
-        <main className="flex-1 overflow-y-auto h-full pt-2">{children}</main>
+    <div className="flex h-screen w-full overflow-hidden bg-primary">
+      <AppSidebar />
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <AppTopNav />
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto h-full pt-2 focus:outline-none"
+        >
+          {children}
+        </main>
       </div>
     </div>
   );

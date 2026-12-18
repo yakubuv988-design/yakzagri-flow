@@ -53,4 +53,17 @@ test.describe("App routes", () => {
       expect(violations, `${route} has critical/serious axe violations`).toEqual([]);
     });
   }
+
+  test("skip link moves focus to the main-content landmark", async ({ page }) => {
+    await page.goto("/");
+
+    const skipLink = page.locator('a[href="#main-content"]').first();
+    await expect(skipLink).toBeVisible();
+    await skipLink.focus();
+    await page.keyboard.press("Enter");
+
+    const main = page.locator("#main-content");
+    await expect(main).toHaveCount(1);
+    await expect(main).toBeFocused();
+  });
 });

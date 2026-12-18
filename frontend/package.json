@@ -16,6 +16,7 @@
     "tokens:check": "node scripts/generate-design-tokens.mjs --check",
     "security:check": "node scripts/check-security-baseline.mjs",
     "sri:check": "node scripts/verify-sri.mjs",
+    "i18n:check": "node scripts/check-i18n-keys.mjs",
     "test": "jest --config jest.config.ts",
     "test:watch": "jest --config jest.config.ts --watch",
     "test:coverage": "jest --config jest.config.ts --coverage",

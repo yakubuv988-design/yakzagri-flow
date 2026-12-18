@@ -143,6 +143,44 @@ body {
   animation-fill-mode: forwards;
 }
 
+/*
+ * Respect prefers-reduced-motion (WCAG 2.3.3):
+ * stop infinite shimmer/pulse movement, remove translating slide-up motion
+ * in favor of instant/opacity-only transitions, and freeze decorative motion.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Static opacity fallback for shimmer and skeleton pulse. */
+  .animate-shimmer,
+  .animate-skeleton-pulse,
+  .animate-pulse {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  /* Remove translating slide-up motion; keep opacity-only appearance. */
+  .animate-slide-up {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  /* Freeze toast progress bar at full width. */
+  .toast-progress {
+    animation: none !important;
+    width: 100% !important;
+  }
+}
+
 @layer base {
   /* Scrollbar styling */
   ::-webkit-scrollbar {

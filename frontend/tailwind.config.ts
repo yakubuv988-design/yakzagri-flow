@@ -197,6 +197,11 @@ const config: Config = {
         "skeleton-pulse": "skeleton-pulse 1.6s ease-in-out infinite",
         "skeleton-shimmer": "shimmer 1.6s infinite",
       },
+      transitionDuration: {
+        // Reduced-motion users get instant transitions via motion-reduce:duration-0
+        // while standard motion keeps the default Tailwind durations.
+        DEFAULT: "150ms",
+      },
     },
   },
   plugins: [],
