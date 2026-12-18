@@ -37,7 +37,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const unreadCount = notifications.filter((n: Notification) => !n.read).length;
       set({ notifications, unreadCount, isLoading: false });
     } catch {
-      set({ notifications: [], unreadCount: 0, isLoading: false });
+      // Preserve cached notifications on fetch failure
+      set({ isLoading: false });
     }
   },
 

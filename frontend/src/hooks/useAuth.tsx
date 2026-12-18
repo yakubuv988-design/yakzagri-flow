@@ -1,3 +1,5 @@
+"use client";
+
 import React, {
   createContext,
   useCallback,
@@ -16,6 +18,7 @@ import { trackAuthEvent } from "@/lib/analytics";
 import { useFreighterIdentity, clearFreighterIdentity } from "@/hooks/useFreighterIdentity";
 import { useWalletStore } from "@/stores/walletStore";
 import { decodeTokenPayload, getTokenExpiryMs, isTokenExpired, isTokenValid } from "@/lib/tokenValidity";
+import { withWalletTimeout } from "@/lib/wallet/state-machine";
 
 const TOKEN_STORAGE_KEY = "amana_jwt";
 const TOKEN_ADDRESS_STORAGE_KEY = "amana_jwt_address";
@@ -29,6 +32,20 @@ const USER_SCOPED_STORAGE_KEYS = [
 
 // Refresh the session this long before the backend-issued JWT actually expires.
 const REFRESH_BUFFER_MS = 60 * 1000;
+
+const SIGNING_CANCELLED_MESSAGE = "Signature request was cancelled or timed out. Please try again.";
+
+/**
+ * Encode a Uint8Array as RFC 4648 base64url using browser-native APIs.
+ * Avoids Node's Buffer so this works in browser runtimes without polyfills.
+ */
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 
 interface AuthState {
   token: string | null;
@@ -147,9 +164,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       trackAuthEvent("authenticate", "started");
       const { challenge } = await api.auth.challenge(identity.address);
 
-      const signResult = await signMessage(challenge, {
-        address: identity.address,
-      });
+      const signResult = await withWalletTimeout(
+        signMessage(challenge, {
+          address: identity.address,
+        }),
+      );
 
       if (signResult.error !== undefined) {
         throw new Error(signResult.error.message || "Failed to sign challenge");
@@ -159,9 +178,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!signedMessage) {
         throw new Error("No signed message returned");
       }
-      const signedChallenge = typeof signedMessage === "string" 
-        ? signedMessage 
-        : Buffer.from(signedMessage).toString("base64url");
+      const signedChallenge = typeof signedMessage === "string"
+        ? signedMessage
+        : encodeBase64Url(signedMessage);
       const { token } = await api.auth.verify(identity.address, signedChallenge);
 
       // Never trust a token we can't parse/validate; treat it as a failed auth.
@@ -186,7 +205,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (error instanceof ApiError) {
         errorMessage = error.message;
       } else if (error instanceof Error) {
-        errorMessage = error.message;
+        if (error.name === "WalletTimeoutError" || /cancel|timeout/i.test(error.message)) {
+          errorMessage = SIGNING_CANCELLED_MESSAGE;
+        } else {
+          errorMessage = error.message;
+        }
       }
       trackAuthEvent("authenticate", "failed", { error: errorMessage });
 
@@ -280,55 +303,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const refreshBuffer = 60 * 1000;
-      const timeout = setTimeout(() => {
-        clearStoredToken();
-        setState((prev) => ({
-          ...prev,
-          token: null,
-          isAuthenticated: false,
-          error: "Session expired. Please authenticate again.",
-        }));
-      }, expiresIn - refreshBuffer);
-
-      return () => clearTimeout(timeout);
-    } catch (error) {
-      console.error('Failed to parse token expiration:', error);
-      // If parse fails, treat token as invalid
-      clearStoredToken();
-      setState((prev) => ({
-        ...prev,
-        token: null,
-        isAuthenticated: false,
-        error: "Invalid token format",
-      }));
-    }
-  }, [state.token]);
-
-  const value = useMemo<AuthContextType>(
-    () => ({
-      ...state,
-      address: identity.address,
-      shortAddress: identity.shortAddress,
-      isWalletConnected: identity.isAuthorized,
-      isWalletDetected: identity.isWalletDetected,
-      isLoading: state.isLoading || identity.isLoading,
-      error: state.error,
-      connectWallet: identity.connect,
-      authenticate,
-      logout,
-      refreshAuth,
-    }),
-    [state, identity, authenticate, logout, refreshAuth]
-  );
-
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-}
-
-export function useAuth(): AuthContextType {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
-  return context;
-}
+      con

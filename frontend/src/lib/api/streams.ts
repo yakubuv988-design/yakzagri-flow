@@ -72,7 +72,22 @@ export interface ResumeStreamResponse {
   note: string;
 }
 
+export interface StreamListResponse {
+  streams: StreamResponse[];
+  total?: number;
+}
+
 export const streamsApi = {
+  /**
+   * List the signed-in user's own streams
+   */
+  list: async (token: string): Promise<StreamListResponse> => {
+    return request<StreamListResponse>(`/streams`, {
+      method: "GET",
+      token,
+    });
+  },
+
   /**
    * Get stream remaining amounts
    */

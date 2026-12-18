@@ -4,6 +4,7 @@ import { t as translateCopy } from "@/lib/i18n";
 
 import { useEffect, useState, useCallback, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { StrKey } from "@stellar/stellar-sdk";
 import { useAuth } from "@/hooks/useAuth";
 import { api, ApiError, type ReputationResponse } from "@/lib/api";
 import { summarizeReputation, NEW_PARTICIPANT_DESCRIPTION } from "@/lib/api/reputation";
@@ -93,6 +94,10 @@ function getEventIcon(type: string) {
   }
 }
 
+function isStellarSecretKey(value: string): boolean {
+  return value.startsWith("S") && StrKey.isValidEd25519SecretSeed(value);
+}
+
 export default function ReputationPage() {
   const {
     token,
@@ -108,12 +113,28 @@ export default function ReputationPage() {
   const [error, setError] = useState<string | null>(null);
   const [trendWindow, setTrendWindow] = useState<"all" | "7d" | "30d" | "90d">("all");
   const [searchAddress, setSearchAddress] = useState("");
+  const [searchError, setSearchError] = useState<string | null>(null);
   const router = useRouter();
 
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const address = searchAddress.trim();
-    if (address) router.push(`/reputation/${encodeURIComponent(address)}`);
+    if (!address) {
+      setSearchError("Please enter a Stellar public address.");
+      return;
+    }
+    if (isStellarSecretKey(address)) {
+      setSearchError(
+        "This looks like a secret key. Never share your secret key — enter a public G... address instead."
+      );
+      return;
+    }
+    if (!StrKey.isValidEd25519PublicKey(address)) {
+      setSearchError("Invalid Stellar address. Enter a valid G... public key.");
+      return;
+    }
+    setSearchError(null);
+    router.push(`/reputation/${encodeURIComponent(address)}`);
   }
 
   const fetchReputation = useCallback(async () => {
@@ -146,21 +167,66 @@ export default function ReputationPage() {
 
   if (!isAuthenticated && !authLoading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center space-y-6">
-        <div className="w-16 h-16 rounded-full bg-bg-elevated border border-border-default flex items-center justify-center">
-          <AlertCircle className="w-8 h-8 text-gold" />
+      <div className="px-6 py-8 max-w-3xl mx-auto space-y-8">
+        <div className="space-y-2">
+          <h1 className="text-2xl font-bold text-text-primary">
+            {translateCopy("ui.reputation_8f3a1c2")}
+          </h1>
+          <p className="text-text-secondary">
+            Look up any farmer&apos;s public reputation by Stellar address.
+          </p>
         </div>
-        <h2 className="text-2xl font-bold text-text-primary">{translateCopy("ui.connect_wallet_234d7c8")}</h2>
-        <p className="text-text-secondary max-w-md">
-          {translateCopy("ui.please_connect_your_wallet_to_vi_a4f8c6d")}
-        </p>
-        <Button
-          variant="primary"
-          onClick={() => (isWalletConnected ? authenticate() : connectWallet())}
-          disabled={authLoading}
-        >
-          {authLoading ? "Connecting..." : isWalletConnected ? "Sign In" : "Connect Freighter"}
-        </Button>
+
+        <form onSubmit={handleSearch} className="space-y-2" noValidate>
+          <label htmlFor="reputation-search" className="block text-sm font-medium text-text-primary">
+            Farmer Stellar address
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="reputation-search"
+              type="text"
+              value={searchAddress}
+              onChange={(e) => {
+                setSearchAddress(e.target.value);
+                if (searchError) setSearchError(null);
+              }}
+              placeholder="G..."
+              aria-invalid={searchError ? true : undefined}
+              aria-describedby={searchError ? "reputation-search-error" : undefined}
+              className="flex-1 rounded-md border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary placeholder:text-text-secondary focus:outline-none focus:ring-2 focus:ring-gold"
+            />
+            <Button type="submit" variant="primary">
+              Search
+            </Button>
+          </div>
+          {searchError && (
+            <p
+              id="reputation-search-error"
+              role="alert"
+              className="flex items-center gap-2 text-sm text-status-danger"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {searchError}
+            </p>
+          )}
+        </form>
+
+        <div className="flex flex-col items-center justify-center p-6 text-center space-y-6 border-t border-border-default pt-8">
+          <div className="w-16 h-16 rounded-full bg-bg-elevated border border-border-default flex items-center justify-center">
+            <AlertCircle className="w-8 h-8 text-gold" />
+          </div>
+          <h2 className="text-2xl font-bold text-text-primary">{translateCopy("ui.connect_wallet_234d7c8")}</h2>
+          <p className="text-text-secondary max-w-md">
+            {translateCopy("ui.please_connect_your_wallet_to_vi_a4f8c6d")}
+          </p>
+          <Button
+            variant="primary"
+            onClick={() => (isWalletConnected ? authenticate() : connectWallet())}
+            disabled={authLoading}
+          >
+            {authLoading ? "Connecting..." : isWalletConnected ? "Sign In" : "Connect Freighter"}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -227,195 +293,6 @@ export default function ReputationPage() {
     if (trendWindow === "all") return true;
     const days = trendWindow === "7d" ? 7 : trendWindow === "30d" ? 30 : 90;
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const ts = Date.parse(item.timestamp);
-    return Number.isFinite(ts) ? ts >= cutoff : true;
-  });
+    const ts = Da
 
-  const metrics = [
-    {
-      title: "Total Trades",
-      value: data.totalTrades.toString(),
-      icon: <TrendingUp className="w-5 h-5 text-gold" />,
-    },
-    {
-      title: "Completed",
-      value: data.completedTrades.toString(),
-      icon: <CheckCircle2 className="w-5 h-5 text-status-success" />,
-    },
-    {
-      title: "Disputed",
-      value: data.disputedTrades.toString(),
-      icon: <AlertTriangle className="w-5 h-5 text-status-warning" />,
-    },
-    {
-      title: "Success Rate",
-      value: summary.isNewParticipant ? "—" : `${summary.successRate}%`,
-      icon: <TrendingUp className="w-5 h-5 text-status-info" />,
-    },
-  ];
-
-  return (
-    <div className="px-6 py-8 max-w-6xl mx-auto">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-text-primary mb-2">{translateCopy("ui.reputation_5f21606")}</h1>
-        <p className="text-text-secondary">
-          {translateCopy("ui.your_trading_reputation_and_trus_302c8e8")}
-        </p>
-        <form onSubmit={handleSearch} role="search" className="mt-4 flex gap-2 max-w-md">
-          <label htmlFor="reputation-address-search" className="sr-only">
-            Look up a farmer by Stellar address
-          </label>
-          <input
-            id="reputation-address-search"
-            type="text"
-            value={searchAddress}
-            onChange={(event) => setSearchAddress(event.target.value)}
-            placeholder="Stellar address (G...)"
-            className="flex-1 rounded-md border border-border-default bg-surface-1 px-3 py-2 text-sm text-text-primary"
-          />
-          <Button type="submit" variant="secondary">
-            View profile
-          </Button>
-        </form>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-        <div className="bg-bg-elevated rounded-lg border border-border-default p-8 flex flex-col items-center gap-3">
-          <RepScoreRing score={ringScore} size="xl" animated />
-          <p className="text-sm text-text-secondary mt-2">{translateCopy("ui.trust_score_2c7902e")}</p>
-          <p
-            className="text-3xl font-bold text-text-primary"
-            title={summary.tooltip ?? undefined}
-            data-testid="reputation-score-value"
-          >
-            {summary.scoreLabel}
-          </p>
-          {summary.isNewParticipant ? (
-            <p className="text-xs text-text-muted text-center max-w-[16rem]" data-testid="reputation-new-participant">
-              {NEW_PARTICIPANT_DESCRIPTION}. {summary.tooltip}
-            </p>
-          ) : (
-            <p className="text-xs text-text-muted">{translateCopy("ui.out_of_100_da0953a")}</p>
-          )}
-        </div>
-
-        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {metrics.map((metric) => (
-            <div
-              key={metric.title}
-              className="bg-bg-elevated rounded-lg border border-border-default p-6"
-            >
-              <div className="flex items-center gap-2 mb-3">
-                {metric.icon}
-                <h2 className="text-sm font-medium text-text-secondary">{metric.title}</h2>
-              </div>
-              <p className="text-2xl font-bold text-text-primary">{metric.value}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Score Breakdown Factors */}
-      <div
-        className="bg-bg-elevated rounded-lg border border-border-default p-6 mb-8"
-        data-testid="reputation-score-factors"
-      >
-        <h2 className="text-lg font-semibold text-text-primary mb-4">Score Breakdown Factors</h2>
-        <div className="mb-6">
-          <ReputationRadar
-            axes={scoreFactors.map((factor) => ({
-              label: factor.label,
-              score: factor.score,
-              description: `weight ${factor.weight}`,
-            }))}
-          />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {scoreFactors.map((factor) => (
-            <div
-              key={factor.label}
-              className="rounded-lg border border-border-default bg-surface-1 p-4 space-y-2"
-            >
-              <div className="flex items-center justify-between text-xs text-text-secondary">
-                <span>{factor.label}</span>
-                <span className="font-mono text-text-muted">Weight: {factor.weight}</span>
-              </div>
-              <div className="text-lg font-bold text-text-primary">{factor.score}%</div>
-              <div className="h-1.5 w-full rounded-full bg-surface-2 overflow-hidden">
-                <div
-                  className="h-full bg-gold transition-all"
-                  style={{ width: `${factor.score}%` }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="bg-bg-elevated rounded-lg border border-border-default">
-        <div className="p-6 border-b border-border-default flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-text-primary">{translateCopy("ui.trust_history_4968d5f")}</h2>
-            <p className="text-sm text-text-secondary mt-1">
-              {translateCopy("ui.recent_events_that_impacted_your_52215a2")}
-            </p>
-          </div>
-          <div
-            className="flex items-center gap-1.5"
-            role="group"
-            aria-label="Historical trend filter"
-            data-testid="reputation-trend-filter"
-          >
-            {(["all", "7d", "30d", "90d"] as const).map((windowKey) => (
-              <button
-                key={windowKey}
-                type="button"
-                aria-pressed={trendWindow === windowKey}
-                onClick={() => setTrendWindow(windowKey)}
-                className={`px-3 py-1 rounded-md text-xs font-semibold uppercase transition-colors ${
-                  trendWindow === windowKey
-                    ? "bg-gold text-text-inverse"
-                    : "bg-surface-2 text-text-secondary hover:text-text-primary"
-                }`}
-              >
-                {windowKey === "all" ? "All Time" : windowKey}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="p-6">
-          {filteredHistory.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center space-y-3">
-              <Clock className="w-12 h-12 text-text-muted" />
-              <p className="text-text-secondary">
-                {translateCopy("ui.no_reputation_events_yet_complet_145eec9")}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-0">
-              {filteredHistory.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between py-3 border-b border-border-default last:border-b-0"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="flex-shrink-0">
-                      {getEventIcon(item.type)}
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium text-text-primary">{item.event}</div>
-                      <div className="text-xs text-text-secondary">{formatDate(item.timestamp)}</div>
-                    </div>
-                  </div>
-                  <span className={`text-sm font-medium ${getImpactColor(item.impact)}`}>
-                    {getImpactLabel(item.impact)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
+/* … truncated 7751 chars — edit only what you need near the top … */
