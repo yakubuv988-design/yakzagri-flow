@@ -138,6 +138,41 @@ describe("t()", () => {
   });
 });
 
+describe("resolveIcuPlurals via t()", () => {
+  const template =
+    "{count, plural, =0 {none} zero {zero} one {one} two {two} few {few} many {many} other {other}}";
+
+  it("selects English one/other categories", () => {
+    expect(t(template, { locale: "en-NG", count: 1 })).toBe("one");
+    expect(t(template, { locale: "en-NG", count: 2 })).toBe("other");
+  });
+
+  it("selects Arabic zero/one/two/few/many/other categories", () => {
+    expect(t(template, { locale: "ar", count: 0 })).toBe("zero");
+    expect(t(template, { locale: "ar", count: 1 })).toBe("one");
+    expect(t(template, { locale: "ar", count: 2 })).toBe("two");
+    expect(t(template, { locale: "ar", count: 3 })).toBe("few");
+    expect(t(template, { locale: "ar", count: 11 })).toBe("many");
+    expect(t(template, { locale: "ar", count: 100 })).toBe("other");
+  });
+
+  it("honours explicit =N branches", () => {
+    expect(t(template, { locale: "en-NG", count: 0 })).toBe("none");
+    expect(t(template, { locale: "ar", count: 0 })).toBe("none");
+  });
+
+  it("falls back to other for NaN counts", () => {
+    expect(t(template, { locale: "en-NG", count: Number.NaN })).toBe("other");
+  });
+
+  it("treats { locale, count } as interpolation params, not options", () => {
+    expect(t("wallet.wrongNetworkCta", { locale: "en-NG", expected: "Testnet" })).toBe(
+      "Switch to Testnet",
+    );
+    expect(t(template, { locale: "en-NG", count: 2 })).toBe("other");
+  });
+});
+
 describe("localeDirection", () => {
   it("defaults to ltr for Nigerian and Western locales", () => {
     expect(localeDirection("en-NG")).toBe("ltr");

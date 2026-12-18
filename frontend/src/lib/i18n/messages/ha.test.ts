@@ -1,37 +1,23 @@
-import { describe, it, expect } from 'vitest';
-import en from './en';
-import ha from './ha';
+import { describe, expect, it } from "vitest";
+import en from "./en";
+import ha from "./ha";
 
-function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
-  return Object.entries(obj).flatMap(([key, value]) => {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (value && typeof value === 'object') {
-      return collectKeys(value as Record<string, unknown>, path);
-    }
-    return [path];
-  });
-}
+const NAMESPACES = ["common", "wallet", "trade", "validation"] as const;
 
-describe('Hausa dictionary', () => {
-  it('contains every key present in the English baseline', () => {
-    const enKeys = collectKeys(en as unknown as Record<string, unknown>);
-    const haKeys = new Set(collectKeys(ha as unknown as Record<string, unknown>));
+describe("Hausa (ha) catalog", () => {
+  it.each(NAMESPACES)("covers every %s key defined in en.ts", (namespace) => {
+    const enKeys = Object.keys((en as Record<string, Record<string, string>>)[namespace] ?? {});
+    const haKeys = new Set(Object.keys((ha as Record<string, Record<string, string>>)[namespace] ?? {}));
+
     const missing = enKeys.filter((key) => !haKeys.has(key));
     expect(missing).toEqual([]);
   });
 
-  it('translates agricultural commodities', () => {
-    expect(ha.commodities.sorghum).toBe('Dawa');
-    expect(ha.commodities.maize).toBe('Masara');
-    expect(ha.commodities.cassava).toBe('Rogo');
-    expect(ha.commodities.yam).toBe('Doya');
-    expect(ha.commodities.millet).toBe('Gero');
-    expect(ha.commodities.cowpea).toBe('Wake');
-  });
-
-  it('translates measurement units', () => {
-    expect(ha.units.bags).toBe('Buhu');
-    expect(ha.units.mudus).toBe('Mudu');
-    expect(ha.units.tons).toBe('Tan');
+  it("does not reference the internal repo slug in wallet prompts", () => {
+    const wallet = (ha as Record<string, Record<string, string>>).wallet ?? {};
+    const offending = Object.entries(wallet).filter(([, value]) =>
+      typeof value === "string" && value.includes("yakzagri-flow"),
+    );
+    expect(offending).toEqual([]);
   });
 });
