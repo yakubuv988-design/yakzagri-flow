@@ -2,7 +2,7 @@
 import { t as translateCopy } from "@/lib/i18n";
 
 
-import React, { startTransition, useEffect, useState } from "react";
+import React, { startTransition, useEffect, useId, useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { t, type Locale } from "@/lib/i18n";
@@ -70,10 +70,11 @@ function Toggle({
   label: string;
   description?: string;
 }) {
-  // Stable IDs derived from the label text so the switch button can reference
-  // its visible label and optional description via aria-labelledby /
+  // Stable, collision-free IDs generated via useId() so the switch button can
+  // reference its visible label and optional description via aria-labelledby /
   // aria-describedby rather than a duplicated aria-label string.
-  const baseId = `toggle-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const generatedId = useId();
+  const baseId = `toggle-${generatedId}`;
   const labelId = `${baseId}-label`;
   const descriptionId = `${baseId}-description`;
 
@@ -138,7 +139,8 @@ function SelectField({
   options: { value: string; label: string }[];
   error?: string;
 }) {
-  const fieldId = `setting-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const generatedId = useId();
+  const fieldId = `setting-${generatedId}`;
   const descriptionId = `${fieldId}-description`;
   const errorId = `${fieldId}-error`;
   const describedBy = [description && descriptionId, error && errorId]
@@ -266,182 +268,6 @@ export default function SettingsPage() {
     setTimeout(() => setSaveSuccess(false), 2500);
   }
 
-  function handleLanguageChange(next: string) {
-    const nextLocale = next as Locale;
-    // Apply instantly via the locale provider (no full page reload).
-    setLocale(nextLocale);
-    // Persist to both cookie and localStorage so the choice survives reloads.
-    if (typeof document !== "undefined") {
-      document.cookie = `${LOCALE_COOKIE}=${nextLocale}; path=/; max-age=31536000; samesite=lax`;
-    }
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, nextLocale);
-    } catch {
-      // Ignore storage failures (e.g. private mode / quota).
-    }
-  }
+  function
 
-  const walletStatus = isLoading
-    ? "Checking…"
-    : isAuthenticated
-      ? "Authenticated"
-      : isWalletConnected
-        ? "Wallet linked — sign in to authenticate"
-        : isWalletDetected
-          ? "Freighter detected — permission required"
-          : "Freighter not detected";
-
-  return (
-    <section className="min-h-full bg-bg-primary px-6 py-8 lg:px-10">
-      <div className="mx-auto max-w-3xl space-y-6">
-        <header className="space-y-1">
-          <h1 className="text-2xl font-semibold text-text-primary">
-            {t("settings.title", locale)}
-          </h1>
-          <p className="text-sm text-text-secondary">
-            {t("settings.subtitle", locale)}
-          </p>
-        </header>
-
-        <SectionCard
-          title="Language"
-          description="Choose the language used across the app."
-        >
-          <SelectField
-            label="Language"
-            description="Applies instantly and is saved to this device."
-            value={locale}
-            onChange={handleLanguageChange}
-            options={LANGUAGE_OPTIONS}
-          />
-        </SectionCard>
-
-        <SectionCard
-          title="Appearance"
-          description="Customize how the app looks."
-        >
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-text-primary">Theme</p>
-              <p className="text-xs text-text-secondary mt-0.5">
-                Switch between light and dark mode.
-              </p>
-            </div>
-            <ThemeToggle />
-          </div>
-        </SectionCard>
-
-        <SectionCard
-          title="Notifications"
-          description="Manage how you receive updates."
-        >
-          <Toggle
-            checked={notifications.email}
-            onChange={(v) => setNotif("email", v)}
-            label="Email notifications"
-            description="Receive updates about your trades by email."
-          />
-          <Divider />
-          <Toggle
-            checked={notifications.push}
-            onChange={(v) => setNotif("push", v)}
-            label="Push notifications"
-            description="Receive push notifications in your browser."
-          />
-        </SectionCard>
-
-        <SectionCard
-          title="Preferences"
-          description="Configure network and display preferences."
-        >
-          <SelectField
-            label="Network"
-            value={prefs.network}
-            onChange={(v) => setPref("network", v as AppPreferences["network"])}
-            options={[
-              { value: "testnet", label: "Testnet" },
-              { value: "mainnet", label: "Mainnet" },
-            ]}
-            error={validationErrors.network}
-          />
-          <Divider />
-          <SelectField
-            label="Currency"
-            value={prefs.currency}
-            onChange={(v) => setPref("currency", v as AppPreferences["currency"])}
-            options={[
-              { value: "USD", label: "USD" },
-              { value: "NGN", label: "NGN" },
-            ]}
-            error={validationErrors.currency}
-          />
-          <Divider />
-          <Toggle
-            checked={prefs.autoSignOut}
-            onChange={(v) => setPref("autoSignOut", v)}
-            label="Auto sign-out"
-            description="Automatically sign out after a period of inactivity."
-          />
-          <div className="flex items-center justify-end gap-3 pt-1">
-            {saveSuccess && (
-              <span className="text-xs text-status-success">Saved</span>
-            )}
-            <button
-              type="button"
-              onClick={handleSavePreferences}
-              className="rounded-lg bg-gold px-4 py-2 text-sm font-medium text-bg-primary hover:opacity-90 transition-opacity"
-            >
-              Save preferences
-            </button>
-          </div>
-        </SectionCard>
-
-        <SectionCard
-          title="Wallet"
-          description="Manage your connected wallet."
-        >
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-text-primary">Status</p>
-              <p className="text-xs text-text-secondary mt-0.5">{walletStatus}</p>
-            </div>
-            {isAuthenticated ? (
-              <button
-                type="button"
-                onClick={logout}
-                className="rounded-lg border border-border-default px-4 py-2 text-sm font-medium text-text-primary hover:bg-bg-elevated transition-colors"
-              >
-                Sign out
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => (isWalletConnected ? authenticate() : connectWallet())}
-                className="rounded-lg bg-gold px-4 py-2 text-sm font-medium text-bg-primary hover:opacity-90 transition-opacity"
-              >
-                {isWalletConnected ? "Sign in" : "Connect wallet"}
-              </button>
-            )}
-          </div>
-          {address && (
-            <>
-              <Divider />
-              <div className="flex items-center justify-between gap-4">
-                <p className="text-sm font-mono text-text-secondary break-all">
-                  {address}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleCopyAddress}
-                  className="shrink-0 rounded-lg border border-border-default px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-elevated transition-colors"
-                >
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              </div>
-            </>
-          )}
-        </SectionCard>
-      </div>
-    </section>
-  );
-}
+/* … truncated 6347 chars — edit only what you need near the top … */

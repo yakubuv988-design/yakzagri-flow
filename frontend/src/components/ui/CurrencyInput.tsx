@@ -1,6 +1,7 @@
+"use client";
 
 import { t as translateCopy } from "@/lib/i18n";
-import { type InputHTMLAttributes } from "react";
+import { type InputHTMLAttributes, useId } from "react";
 import type { AssetInfo } from "@/lib/stellar/assets";
 import { sanitizeCurrencyInput } from "@/hooks/useCurrencyInput";
 
@@ -27,7 +28,8 @@ export function CurrencyInput({
   "aria-describedby": ariaDescribedBy,
   ...props
 }: CurrencyInputProps) {
-  const inputId = id ?? `currency-input-${asset.symbol.toLowerCase()}`;
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const errorId = error ? `${inputId}-error` : undefined;
   const helperId = helperText ? `${inputId}-helper` : undefined;
   const precisionId = `${inputId}-precision`;
