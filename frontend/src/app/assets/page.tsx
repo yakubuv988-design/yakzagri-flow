@@ -116,7 +116,7 @@ function AssetsSidebar({
                   className={`flex items-center gap-3 px-4 py-2.5 text-sm transition-all border-l-2 ${
                     isActive
                       ? "border-l-gold bg-surface-2 text-gold font-medium"
-                      : "border-transparent text-text-secondary hover:text-text-primary hover:bg-white/5"
+                      : "border-transparent text-text-secondary hover:text-text-primary hover:bg-surface-2"
                   }`}
                 >
                   <span className="shrink-0">{item.icon}</span>
