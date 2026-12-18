@@ -10,6 +10,9 @@ export interface AdminStreamListParams {
   page?: number;
   limit?: number;
   status?: StreamStatus;
+  statuses?: StreamStatus[];
+  startDate?: string;
+  endDate?: string;
   vestingState?: VestingState;
   adminTag?: string;
   sortBy?: string;
@@ -161,6 +164,9 @@ export const adminStreamsApi = {
         page: params?.page,
         limit: params?.limit,
         status: params?.status,
+        statuses: params?.statuses,
+        startDate: params?.startDate,
+        endDate: params?.endDate,
         vestingState: params?.vestingState,
         adminTag: params?.adminTag,
         sortBy: params?.sortBy,

@@ -95,3 +95,18 @@ export function convertNgnToCngn(ngn: number): number {
   const rate = getNgnExchangeRate();
   return rate > 0 ? ngn / rate : 0;
 }
+
+/**
+ * Convert a USDC amount to NGN using the current exchange rate.
+ * Used when the dashboard displays USDC-denominated totals in NGN/cNGN.
+ */
+export function convertUsdcToNgn(usdc: number): number {
+  return Math.round(usdc * getNgnExchangeRate());
+}
+
+/**
+ * Convert a USDC amount to cNGN using the current exchange rate.
+ */
+export function convertUsdcToCngn(usdc: number): number {
+  return usdc * getNgnExchangeRate();
+}

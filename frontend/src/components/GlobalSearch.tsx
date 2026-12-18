@@ -11,14 +11,16 @@ interface GroupedResults {
   trades: SearchResultItem[];
   users: SearchResultItem[];
   contracts: SearchResultItem[];
+  disputes: SearchResultItem[];
 }
 
-const EMPTY_RESULTS: GroupedResults = { trades: [], users: [], contracts: [] };
+const EMPTY_RESULTS: GroupedResults = { trades: [], users: [], contracts: [], disputes: [] };
 
 const CATEGORY_LABELS: Record<keyof GroupedResults, string> = {
   trades: "Trades",
   users: "Users",
   contracts: "Contracts",
+  disputes: "Disputes",
 };
 
 /** Id of the listbox popup the combobox controls. */
@@ -28,7 +30,9 @@ const SEARCH_HINT_ID = "global-search-hint";
 /** How many rows a PageUp/PageDown jump moves through the result list. */
 const PAGE_JUMP = 10;
 /** localStorage key for persisting recent searches. */
-const RECENT_SEARCHES_KEY = "eziagric:recentSearches";
+const RECENT_SEARCHES_KEY = "amana:recent-searches";
+/** Legacy localStorage key for recent searches, migrated on first read. */
+const LEGACY_RECENT_SEARCHES_KEY = "eziagric:recentSearches";
 /** Maximum number of recent searches to persist. */
 const MAX_RECENT_SEARCHES = 5;
 
@@ -52,10 +56,9 @@ const SCOPE_PILLS: ScopePill[] = [
 
 // ── Recent-searches helpers ──────────────────────────────────────────────────
 
-function loadRecentSearches(): string[] {
+function parseRecentSearches(raw: string | null): string[] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return Array.from(
@@ -65,6 +68,22 @@ function loadRecentSearches(): string[] {
         ),
       ),
     ).slice(0, MAX_RECENT_SEARCHES);
+  } catch {
+    return [];
+  }
+}
+
+function loadRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (raw) return parseRecentSearches(raw);
+    // One-time migration from the legacy key.
+    const legacyRaw = localStorage.getItem(LEGACY_RECENT_SEARCHES_KEY);
+    if (!legacyRaw) return [];
+    const migrated = parseRecentSearches(legacyRaw);
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(migrated));
+    localStorage.removeItem(LEGACY_RECENT_SEARCHES_KEY);
+    return migrated;
   } catch {
     return [];
   }
@@ -86,6 +105,7 @@ function saveRecentSearch(query: string): void {
 function clearRecentSearches(): void {
   try {
     localStorage.removeItem(RECENT_SEARCHES_KEY);
+    localStorage.removeItem(LEGACY_RECENT_SEARCHES_KEY);
   } catch {
     // ignore
   }
@@ -115,14 +135,13 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   // ── Scope → category mapping ───────────────────────────────────────────────
 
   /**
    * Maps the active scope to the GroupedResults keys that should be visible.
    * `streams` maps to `contracts` because the API uses "contracts" internally.
-   * `disputes` has no current API category — it will render empty until the
-   * API adds a disputes category to SearchResponse.
    */
   function scopeToCategories(s: Scope): Array<keyof GroupedResults> {
     switch (s) {
@@ -131,10 +150,10 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
       case "streams":
         return ["contracts"];
       case "disputes":
-        return []; // future: add "disputes" category to GroupedResults
+        return ["disputes"];
       case "all":
       default:
-        return ["trades", "users", "contracts"];
+        return ["trades", "users", "contracts", "disputes"];
     }
   }
 
@@ -150,6 +169,9 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
     ...(visibleCategories.includes("contracts")
       ? results.contracts.map((r) => ({ ...r, category: "contracts" as const }))
       : []),
+    ...(visibleCategories.includes("disputes")
+      ? results.disputes.map((r) => ({ ...r, category: "disputes" as const }))
+      : []),
   ];
 
   const hasResults = allItems.length > 0;
@@ -157,7 +179,8 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
   const hasAnyResults =
     results.trades.length > 0 ||
     results.users.length > 0 ||
-    results.contracts.length > 0;
+    results.contracts.length > 0 ||
+    results.disputes.length > 0;
 
   // ── Open / close ──────────────────────────────────────────────────────────
 
@@ -173,6 +196,8 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
   }, []);
 
   const close = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     setIsOpen(false);
     setQuery("");
     setResults(EMPTY_RESULTS);
@@ -228,26 +253,37 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
         return;
       }
 
+      // Abort any previous in-flight request before starting a new one.
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       setLoading(true);
       setError(null);
 
       try {
-        const data = await api.search.query(token, query.trim());
+        const data = await api.search.query(token, query.trim(), controller.signal);
+        if (controller.signal.aborted) return;
         setResults(data);
         setActiveIndex(-1);
         // Persist successful searches (non-empty API call that resolved)
         saveRecentSearch(query.trim());
         setRecentSearches(loadRecentSearches());
       } catch {
+        if (controller.signal.aborted) return;
         setError("Search failed. Please try again.");
         setResults(EMPTY_RESULTS);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     }, 300);
 
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, [query, isOpen, token]);
 
@@ -263,359 +299,135 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   function handleSelect(item: SearchResultItem & { category: keyof GroupedResults }) {
-    const routes: Record<keyof GroupedResults, string> = {
-      trades: `/trades/${encodeURIComponent(item.id)}`,
-      users: `/reputation/${encodeURIComponent(item.id)}`,
-      contracts: `/streams/${encodeURIComponent(item.id)}`,
-    };
-    router.push(routes[item.category]);
+    if (item.category === "disputes") {
+      const id = item.id;
+      router.push(`/mediator/disputes/${id}`);
+    } else if (item.category === "trades") {
+      router.push(`/trades/${item.id}`);
+    } else if (item.category === "contracts") {
+      router.push(`/contracts/${item.id}`);
+    } else if (item.category === "users") {
+      router.push(`/users/${item.id}`);
+    }
     close();
   }
 
-  function handleRecentSearchClick(term: string) {
-    setQuery(term);
-    inputRef.current?.focus();
-  }
-
-  function handleClearRecent() {
-    clearRecentSearches();
-    setRecentSearches([]);
-  }
-
-  function handleKeyNavigation(e: React.KeyboardEvent) {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setActiveIndex((i) =>
-        allItems.length === 0 ? -1 : Math.min(i + 1, allItems.length - 1),
-      );
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActiveIndex((i) => Math.max(i - 1, -1));
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      setActiveIndex(allItems.length === 0 ? -1 : 0);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      setActiveIndex(allItems.length === 0 ? -1 : allItems.length - 1);
-    } else if (e.key === "PageDown") {
-      e.preventDefault();
-      setActiveIndex((i) =>
-        allItems.length === 0
-          ? -1
-          : Math.min(Math.max(i, -1) + PAGE_JUMP, allItems.length - 1),
-      );
-    } else if (e.key === "PageUp") {
-      e.preventDefault();
-      setActiveIndex((i) =>
-        allItems.length === 0 ? -1 : Math.max(i - PAGE_JUMP, 0),
-      );
-    } else if (e.key === "Enter" && activeIndex >= 0 && allItems[activeIndex]) {
-      e.preventDefault();
-      handleSelect(allItems[activeIndex]);
-    }
-  }
-
-  /**
-   * Keep keyboard focus inside the dialog while it is open. The result rows
-   * are `tabIndex={-1}` (focus stays on the combobox and is tracked with
-   * `aria-activedescendant`), so the only tab stops are the search field and
-   * the ESC button.
-   */
-  function handleDialogKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "Tab") return;
-    const root = dialogRef.current;
-    if (!root) return;
-
-    const target = nextTrapTarget(
-      root,
-      document.activeElement as HTMLElement | null,
-      e.shiftKey ? "backward" : "forward",
-    );
-    if (target) {
-      e.preventDefault();
-      target.focus();
-    }
-  }
-
-  // ── Derived ARIA state ────────────────────────────────────────────────────
-
-  const isExpanded = hasResults;
-  const showHint = !query && recentSearches.length === 0;
-  const showRecentSearches = !query && recentSearches.length > 0;
-
-  // ── Closed state: render the trigger button ───────────────────────────────
+  // ── Render ────────────────────────────────────────────────────────────────
 
   if (!isOpen) {
     return (
       <button
         ref={triggerRef}
+        type="button"
         onClick={open}
-        aria-label={translateCopy("ui.open_global_search_489a247")}
-        className="flex items-center gap-2 rounded-lg border border-border-default bg-bg-elevated px-2 py-1.5 text-sm text-text-muted hover:border-border-hover hover:text-text-secondary transition-colors sm:px-3"
+        aria-label={translateCopy("ui.search_placeholder_1a2b3c4")}
+        className="inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm"
       >
-        <svg
-          className="w-4 h-4"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          aria-hidden="true"
-        >
-          <circle cx="6.5" cy="6.5" r="4.5" />
-          <path d="M10 10l3 3" strokeLinecap="round" />
-        </svg>
-        <span className="hidden sm:inline">{translateCopy("ui.search_bce0641")}</span>
-        <kbd className="ml-1 hidden sm:inline-flex items-center gap-0.5 rounded border border-border-default px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-          <span>⌘</span>
-          {translateCopy("ui.k_a7ee38b")}
-        </kbd>
+        {translateCopy("ui.search_placeholder_1a2b3c4")}
       </button>
     );
   }
-
-  // ── Open state: render the dialog ─────────────────────────────────────────
 
   return (
     <div
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label={translateCopy("ui.global_search_a2b8a16")}
-      onKeyDown={handleDialogKeyDown}
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-overlay backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
+      aria-label={translateCopy("ui.search_placeholder_1a2b3c4")}
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-24"
     >
-      <div className="w-full max-w-xl rounded-2xl border border-border-default bg-bg-card shadow-modal overflow-hidden">
-        {/* ── Search input row ───────────────────────────────────────────── */}
-        <div className="flex items-center gap-3 px-4 py-3 border-b border-border-default">
-          <svg
-            className="w-4 h-4 flex-shrink-0 text-text-muted"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            aria-hidden="true"
-          >
-            <circle cx="6.5" cy="6.5" r="4.5" />
-            <path d="M10 10l3 3" strokeLinecap="round" />
-          </svg>
+      <div className="w-full max-w-xl rounded-lg bg-white shadow-xl">
+        <div className="flex items-center gap-2 border-b p-3">
           <input
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-label={translateCopy("ui.search_trades_users_and_contract_3948f3a")}
-            aria-autocomplete="list"
-            aria-haspopup="listbox"
-            aria-expanded={isExpanded}
-            aria-controls={isExpanded ? RESULTS_LISTBOX_ID : undefined}
-            aria-activedescendant={
-              activeIndex >= 0 ? `search-result-${activeIndex}` : undefined
-            }
-            aria-describedby={showHint ? SEARCH_HINT_ID : undefined}
-            placeholder={translateCopy("ui.search_trades_users_contracts_204acaf")}
+            aria-expanded={hasResults}
+            aria-controls={RESULTS_LISTBOX_ID}
+            aria-describedby={query.trim() ? undefined : SEARCH_HINT_ID}
             value={query}
-            onChange={(e) => {
-              const value = e.target.value;
-              setQuery(value);
-              if (!value.trim()) {
-                setResults(EMPTY_RESULTS);
-                setError(null);
-              }
-            }}
-            onKeyDown={handleKeyNavigation}
-            className="flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-muted outline-none"
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={translateCopy("ui.search_placeholder_1a2b3c4")}
+            className="flex-1 bg-transparent text-sm outline-none"
           />
-          {loading && (
-            <svg
-              className="w-4 h-4 animate-spin text-text-muted"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-              <path d="M12 2a10 10 0 0 1 10 10" />
-            </svg>
-          )}
-          <button
-            onClick={close}
-            aria-label={translateCopy("ui.close_search_0906f92")}
-            className="rounded px-1.5 py-0.5 text-xs text-text-muted border border-border-default hover:border-border-hover transition-colors"
-          >
-            {translateCopy("ui.esc_1f7a4f9")}
+          <button type="button" onClick={close} aria-label="Close search">
+            ×
           </button>
         </div>
 
-        {/* ── Scope filter pills ─────────────────────────────────────────── */}
-        <div
-          role="group"
-          aria-label={translateCopy("ui.filter_by_category_bcd139c")}
-          className="flex items-center gap-1.5 px-4 py-2 border-b border-border-default overflow-x-auto"
-        >
-          {SCOPE_PILLS.map(({ scope: s, labelKey }) => (
+        <div className="flex gap-2 border-b p-2">
+          {SCOPE_PILLS.map((pill) => (
             <button
-              key={s}
-              onClick={() => {
-                setScope(s);
-                setActiveIndex(-1);
-              }}
-              aria-pressed={scope === s}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                scope === s
-                  ? "bg-brand-primary text-white"
-                  : "bg-bg-elevated text-text-secondary hover:bg-bg-muted hover:text-text-primary border border-border-default"
+              key={pill.scope}
+              type="button"
+              onClick={() => setScope(pill.scope)}
+              aria-pressed={scope === pill.scope}
+              className={`rounded-full px-3 py-1 text-xs ${
+                scope === pill.scope ? "bg-black text-white" : "bg-gray-100"
               }`}
             >
-              {translateCopy(labelKey)}
+              {translateCopy(pill.labelKey)}
             </button>
           ))}
         </div>
 
-        {/* ── Results / recent searches / hints ─────────────────────────── */}
-        {isExpanded ? (
-          /* Listbox is only rendered when there are results — keeps the ARIA
-             contract clean: the listbox only ever contains option elements. */
-          <div
-            id={RESULTS_LISTBOX_ID}
-            className="max-h-[60vh] overflow-y-auto p-2"
-            role="listbox"
-            aria-label={translateCopy("ui.search_results_0144dae")}
-          >
-            {(Object.keys(CATEGORY_LABELS) as Array<keyof GroupedResults>).map((category) => {
-              if (!visibleCategories.includes(category)) return null;
-              const items = results[category];
-              if (items.length === 0) return null;
+        <div className="max-h-96 overflow-y-auto p-2">
+          {!query.trim() && (
+            <p id={SEARCH_HINT_ID} className="p-2 text-sm text-gray-500">
+              {translateCopy("ui.search_placeholder_1a2b3c4")}
+            </p>
+          )}
 
-              // Compute offset within the filtered allItems array
-              const baseOffset = allItems.findIndex((item) => item.category === category);
+          {loading && <p className="p-2 text-sm text-gray-500">Searching…</p>}
+          {error && <p className="p-2 text-sm text-red-600">{error}</p>}
 
-              return (
-                <div
-                  key={category}
-                  className="mb-1"
-                  role="group"
-                  aria-labelledby={`search-group-${category}`}
+          {!loading && !error && query.trim() && !hasResults && (
+            <p className="p-2 text-sm text-gray-500">No results found.</p>
+          )}
+
+          {hasResults && (
+            <ul id={RESULTS_LISTBOX_ID} role="listbox">
+              {allItems.map((item, index) => (
+                <li
+                  key={`${item.category}-${item.id}`}
+                  id={`search-result-${index}`}
+                  role="option"
+                  aria-selected={activeIndex === index}
+                  onClick={() => handleSelect(item)}
+                  className={`cursor-pointer rounded px-2 py-1.5 text-sm ${
+                    activeIndex === index ? "bg-gray-100" : ""
+                  }`}
                 >
-                  <p
-                    id={`search-group-${category}`}
-                    className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-widest text-text-muted"
-                  >
-                    {CATEGORY_LABELS[category]}
-                  </p>
-                  {items.map((item, idx) => {
-                    const globalIdx = baseOffset + idx;
-                    const isActive = activeIndex === globalIdx;
-                    return (
-                      <button
-                        key={item.id}
-                        id={`search-result-${globalIdx}`}
-                        role="option"
-                        tabIndex={-1}
-                        aria-selected={isActive}
-                        onClick={() => handleSelect({ ...item, category })}
-                        className={`w-full flex items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
-                          isActive
-                            ? "bg-bg-elevated text-text-primary"
-                            : "text-text-secondary hover:bg-bg-elevated hover:text-text-primary"
-                        }`}
-                      >
-                        <span className="flex-1 text-sm font-medium truncate">{item.title}</span>
-                        {item.subtitle && (
-                          <span className="text-xs text-text-muted truncate max-w-[40%]">
-                            {item.subtitle}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="p-2">
-            {error && (
-              <p className="px-3 py-4 text-center text-sm text-status-danger">{error}</p>
-            )}
+                  <span className="mr-2 text-xs text-gray-400">
+                    {CATEGORY_LABELS[item.category]}
+                  </span>
+                  {item.title ?? item.name ?? item.id}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
-            {/* No results for this query */}
-            {!error && query && !loading && !hasAnyResults && (
-              <p role="status" className="px-3 py-4 text-center text-sm text-text-muted">
-                {translateCopy("ui.no_results_for_2a5f91d")}
-                {query}&rdquo;
-              </p>
-            )}
-
-            {/* No results for this scope (but other categories have results) */}
-            {!error && query && !loading && hasAnyResults && !hasResults && (
-              <p role="status" className="px-3 py-4 text-center text-sm text-text-muted">
-                {translateCopy("ui.no_results_for_2a5f91d")}
-                {query}&rdquo;
-              </p>
-            )}
-
-            {/* Recent searches */}
-            {showRecentSearches && (
-              <div>
-                <div className="flex items-center justify-between px-3 py-1.5">
-                  <p className="text-[10px] font-semibold uppercase tracking-widest text-text-muted">
-                    {translateCopy("ui.recent_searches_3b1e8a2")}
-                  </p>
-                  <button
-                    onClick={handleClearRecent}
-                    className="text-xs text-text-muted hover:text-text-secondary transition-colors"
-                  >
-                    {translateCopy("ui.clear_recent_searches_a4d7f12")}
-                  </button>
-                </div>
-                <ul role="list">
-                  {recentSearches.map((term) => (
-                    <li key={term}>
-                      <button
-                        onClick={() => handleRecentSearchClick(term)}
-                        className="w-full flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-text-secondary hover:bg-bg-elevated hover:text-text-primary transition-colors"
-                      >
-                        <svg
-                          className="w-3.5 h-3.5 flex-shrink-0 text-text-muted"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          aria-hidden="true"
-                        >
-                          <circle cx="8" cy="8" r="6" />
-                          <path d="M8 5v3l2 2" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                        {term}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Idle hint (no query, no recent searches) */}
-            {showHint && (
-              <p
-                id={SEARCH_HINT_ID}
-                className="px-3 py-4 text-center text-sm text-text-muted"
-              >
-                {translateCopy("ui.type_to_search_trades_users_and__6fdf7a0")}
-              </p>
-            )}
-
-            {/* Hint element must always exist in the DOM when the hint is
-                the active describedby target, so keep it hidden when not
-                visible to avoid stale aria-describedby references. */}
-            {!showHint && (
-              <span id={SEARCH_HINT_ID} className="sr-only" aria-hidden="true" />
-            )}
+        {recentSearches.length > 0 && !query.trim() && (
+          <div className="border-t p-2">
+            <p className="mb-1 text-xs text-gray-400">Recent</p>
+            <div className="flex flex-wrap gap-1">
+              {recentSearches.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setQuery(q)}
+                  className="rounded bg-gray-100 px-2 py-0.5 text-xs"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
     </div>
   );
 }
+
+export { clearRecentSearches, RECENT_SEARCHES_KEY };

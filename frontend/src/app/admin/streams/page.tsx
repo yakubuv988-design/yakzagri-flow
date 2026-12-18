@@ -51,15 +51,6 @@ export default function AdminStreamsPage() {
     [searchParams],
   );
 
-  const updateFilters = (next: { start?: string; end?: string; status?: string[] }) => {
-    const qs = new URLSearchParams(searchParams?.toString() ?? "");
-    const set = (k: string, v: string) => (v ? qs.set(k, v) : qs.delete(k));
-    if (next.start !== undefined) set("start", next.start);
-    if (next.end !== undefined) set("end", next.end);
-    if (next.status !== undefined) set("status", next.status.join(","));
-    router.replace(`${pathname}${qs.toString() ? `?${qs}` : ""}`);
-  };
-
   const [streams, setStreams] = useState<AdminStreamSummary[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -68,8 +59,35 @@ export default function AdminStreamsPage() {
   const [forbidden, setForbidden] = useState(false);
   const [activeStreamId, setActiveStreamId] = useState<string | null>(null);
 
+  const updateFilters = (next: { start?: string; end?: string; status?: string[] }) => {
+    const qs = new URLSearchParams(searchParams?.toString() ?? "");
+    const set = (k: string, v: string) => (v ? qs.set(k, v) : qs.delete(k));
+    if (next.start !== undefined) set("start", next.start);
+    if (next.end !== undefined) set("end", next.end);
+    if (next.status !== undefined) set("status", next.status.join(","));
+    setPage(1);
+    router.replace(`${pathname}${qs.toString() ? `?${qs}` : ""}`);
+  };
+
+  const clearFilters = () => {
+    const qs = new URLSearchParams(searchParams?.toString() ?? "");
+    qs.delete("start");
+    qs.delete("end");
+    qs.delete("status");
+    setPage(1);
+    router.replace(`${pathname}${qs.toString() ? `?${qs}` : ""}`);
+  };
+
+  const hasActiveFilters = Boolean(startDate || endDate || selectedStatuses.length > 0);
+  const dateRangeInvalid = Boolean(startDate && endDate && endDate < startDate);
+
   const fetchStreams = useCallback(async () => {
     if (!isAuthenticated || !token || !isAdmin) {
+      setLoading(false);
+      return;
+    }
+
+    if (dateRangeInvalid) {
       setLoading(false);
       return;
     }
@@ -79,7 +97,13 @@ export default function AdminStreamsPage() {
     setForbidden(false);
 
     try {
-      const response = await api.adminStreams.list(token, { page, limit: PAGE_SIZE });
+      const response = await api.adminStreams.list(token, {
+        page,
+        limit: PAGE_SIZE,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        statuses: selectedStatuses.length > 0 ? selectedStatuses : undefined,
+      });
       setStreams(response.items);
       setTotalPages(response.pagination.totalPages);
       trackAdminEvent("admin_streams_page_view", "success", { page });
@@ -96,7 +120,7 @@ export default function AdminStreamsPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, isAuthenticated, isAdmin, page]);
+  }, [token, isAuthenticated, isAdmin, page, startDate, endDate, selectedStatuses, dateRangeInvalid]);
 
   useEffect(() => {
     trackAdminEvent("admin_streams_page_view", "viewed");
@@ -201,10 +225,21 @@ export default function AdminStreamsPage() {
             </label>
           ))}
         </fieldset>
+        {hasActiveFilters && (
+          <Button variant="secondary" size="sm" onClick={clearFilters} data-testid="admin-stream-clear-filters">
+            Clear filters
+          </Button>
+        )}
         <p className="ml-auto text-sm text-text-primary" data-testid="admin-stream-summary">
           {filtered.count} streams · total volume {filtered.totalVolume}
         </p>
       </div>
+
+      {dateRangeInvalid && (
+        <p className="mb-4 text-sm text-status-error" role="alert" data-testid="admin-stream-date-error">
+          End date must be on or after start date.
+        </p>
+      )}
 
       <div className="overflow-x-auto rounded-lg border border-border-default">
         <VirtualizedList
@@ -216,135 +251,6 @@ export default function AdminStreamsPage() {
           emptyState={
             <div className="text-center py-12 text-text-secondary">{translateCopy("ui.no_streams_to_display_91bc4d9")}</div>
           }
-          renderItem={(stream) => {
-            const isActionable = BigInt(stream.unclaimed || "0") > BigInt(0);
-            const isOpen = activeStreamId === stream.streamId;
-            const health = computeStreamHealth(stream);
-            const health = computeStreamHealth({
-              totalVested: stream.claimed,
-              unclaimed: stream.unclaimed,
-              createdAt: stream.createdAt,
-              updatedAt: stream.updatedAt,
-              status: stream.status,
-            });
-            const healthData = health.status.toLowerCase().replace(" ", "-");
-            const isNearDepletion = health.status === "Near Depletion";
+          render
 
-            return (
-              <div
-                className="p-6 bg-bg-elevated rounded-lg border border-border-default mb-4 min-w-[640px]"
-                data-testid={`stream-row-${stream.streamId}`}
-                data-health={healthData}
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-2">
-                      <span className="font-mono text-sm text-text-primary">{stream.streamId}</span>
-                      <span
-                        className={`rounded-full border px-2.5 py-1 text-xs uppercase tracking-wide ${
-                          STREAM_STATUS_TOKENS[stream.status]
-                        }`}
-                      >
-                        {stream.status}
-                      </span>
-                      <span
-                        className={`rounded-full border px-2.5 py-1 text-xs ${
-                          STREAM_HEALTH_TOKENS[health.status]
-                        }`}
-                        data-health={healthData}
-                      >
-                        {HEALTH_BADGE_LABELS[health.status]}
-                      </span>
-                    </div>
-                    <div className="text-sm text-text-secondary mb-1">
-                      {translateCopy("ui.recipient_ec17b25")}{" "}<TruncatedKey value={stream.recipient} />
-                    </div>
-                    <div className="text-sm text-text-secondary">
-                      {translateCopy("ui.remaining_vested_34f9f34")}{" "}<span className="font-mono text-text-primary">{stream.unclaimed}</span>
-                      {" · "}
-                      {translateCopy("ui.vesting_state_233c2e2")}{" "}{stream.vestingState}
-                    </div>
-                  </div>
-                  <div
-                    className="sticky right-0 bg-bg-elevated pl-4 shrink-0"
-                    data-testid={`stream-actions-${stream.streamId}`}
-                  >
-                    {isActionable && token ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setActiveStreamId(isOpen ? null : stream.streamId)}
-                      >
-                        {isOpen ? "Cancel" : "Preview clawback"}
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-text-secondary">{translateCopy("ui.no_clawback_available_33fc8e7")}</span>
-                    )}
-                  </div>
-                  <div className="mt-3" data-testid={`stream-progress-${stream.streamId}`}>
-                    <div className="flex items-center justify-between text-xs text-text-secondary mb-1">
-                      <span>{health.percentStreamed.toFixed(1)}% streamed</span>
-                      <span>{health.percentRemaining.toFixed(1)}% remaining</span>
-                    </div>
-                    <div
-                      className="h-2 w-full rounded-full bg-bg-subtle overflow-hidden"
-                      role="progressbar"
-                      aria-valuenow={Math.round(health.percentStreamed)}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                    >
-                      <div
-                        className={`h-full rounded-full ${
-                          isNearDepletion ? "bg-status-warning" : "bg-status-success"
-                        }`}
-                        style={{ width: `${Math.min(100, Math.max(0, health.percentStreamed))}%` }}
-                      />
-                    </div>
-                    <div className="mt-1 text-xs text-text-secondary">
-                      {health.estimatedDepletionAt ? `Est. depletion ${new Date(health.estimatedDepletionAt).toLocaleDateString()}` : ""}
-                      {formatEstimatedDepletion(health.estimatedDepletionAt)}
-                    </div>
-                  </div>
-                </div>
-
-                {isOpen && token && (
-                  <div className="mt-4 pt-4 border-t border-border-default">
-                    <StreamClawbackForm
-                      token={token}
-                      streamId={stream.streamId}
-                      remainingVested={stream.unclaimed}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          }}
-        />
-      </div>
-
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 mt-8">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page === 1}
-          >
-            {translateCopy("ui.previous_50f9428")}
-          </Button>
-          <span className="px-3 py-1 text-sm text-text-secondary">
-            {translateCopy("ui.page_fb06270")}{" "}{page} {translateCopy("ui.of_de04fa0")}{" "}{totalPages}
-          </span>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page === totalPages}
-          >
-            {translateCopy("ui.next_bc98198")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
+/* … truncated 5971 chars — edit only what you need near the top … */

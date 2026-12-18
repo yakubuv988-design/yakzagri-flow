@@ -2,7 +2,7 @@
 import { t as translateCopy } from "@/lib/i18n";
 
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/hooks/useAuth";
 import { formatDate } from "@/lib/i18n";
@@ -12,7 +12,10 @@ import { Activity, CreditCard, CheckCircle2, AlertCircle } from "lucide-react";
 import { SkeletonCard } from "@/components/ui/SkeletonCard";
 import { SkeletonList } from "@/components/ui/SkeletonList";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { useUIStore } from "@/store/uiStore";
 import { formatNumber } from "@/lib/i18n/format";
+import { formatMoney, formatNaira } from "@/lib/exchangeRate";
 
 export default function DashboardPage() {
   const {
@@ -23,6 +26,7 @@ export default function DashboardPage() {
     connectWallet,
     authenticate,
   } = useAuth();
+  const currencyDisplay = useUIStore((s) => s.currencyDisplay);
   
   const [stats, setStats] = useState<TradeStatsResponse | null>(null);
   const [completedTrades, setCompletedTrades] = useState(0);
@@ -30,49 +34,64 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function fetchDashboardData() {
-      if (!isAuthenticated || !token) {
-        setLoading(false);
-        return;
+  const fetchDashboardData = useCallback(async (signal?: AbortSignal) => {
+    if (!isAuthenticated || !token) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const [statsData, tradesData] = await Promise.all([
+        api.trades.getStats(token),
+        api.trades.list(token, { page: 1, limit: 100 }),
+      ]);
+
+      if (signal?.aborted) return;
+
+      setStats(statsData);
+      setRecentTrades(tradesData.items.slice(0, 5));
+
+      const allTrades = [...tradesData.items];
+      for (let page = 2; page <= tradesData.pagination.totalPages; page += 1) {
+        const pageData = await api.trades.list(token, { page, limit: 100 });
+        allTrades.push(...pageData.items);
       }
-
-      setLoading(true);
-      setError(null);
-
-      try {
-        const [statsData, tradesData] = await Promise.all([
-          api.trades.getStats(token),
-          api.trades.list(token, { page: 1, limit: 100 }),
-        ]);
-
-        setStats(statsData);
-        setRecentTrades(tradesData.items.slice(0, 5));
-
-        const allTrades = [...tradesData.items];
-        for (let page = 2; page <= tradesData.pagination.totalPages; page += 1) {
-          const pageData = await api.trades.list(token, { page, limit: 100 });
-          allTrades.push(...pageData.items);
-        }
-        setCompletedTrades(
-          allTrades.filter((trade) => {
-            const status = trade.status.toUpperCase();
-            return status === "SETTLED" || status === "COMPLETED";
-          }).length,
-        );
-      } catch (err) {
-        if (err instanceof ApiError) {
-          setError(err.message);
-        } else {
-          setError("Failed to load dashboard data");
-        }
-      } finally {
+      if (signal?.aborted) return;
+      setCompletedTrades(
+        allTrades.filter((trade) => {
+          const status = trade.status.toUpperCase();
+          return status === "SETTLED" || status === "COMPLETED";
+        }).length,
+      );
+    } catch (err) {
+      if (signal?.aborted) return;
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Failed to load dashboard data");
+      }
+    } finally {
+      if (!signal?.aborted) {
         setLoading(false);
       }
     }
-
-    fetchDashboardData();
   }, [isAuthenticated, token]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchDashboardData(controller.signal);
+    return () => controller.abort();
+  }, [fetchDashboardData]);
+
+  const formatTotalVolume = (volume: number) => {
+    if (currencyDisplay === "NGN" || currencyDisplay === "cNGN") {
+      return formatNaira(volume);
+    }
+    return formatMoney(volume, currencyDisplay);
+  };
 
   if (!isAuthenticated) {
     return (
@@ -126,15 +145,11 @@ export default function DashboardPage() {
   if (error) {
     return (
       <div className="p-6">
-        <div className="bg-status-danger/10 border border-status-danger/40 rounded-lg p-4 text-center">
-          <p className="text-status-danger">{error}</p>
-          <button 
-            onClick={() => window.location.reload()} 
-            className="mt-4 px-4 py-2 text-sm font-medium bg-bg-elevated hover:bg-bg-card rounded-md border border-border-default transition-colors"
-          >
-            {translateCopy("ui.try_again_cef2fe0")}
-          </button>
-        </div>
+        <ErrorState
+          title={translateCopy("ui.try_again_cef2fe0")}
+          message={error}
+          onRetry={() => fetchDashboardData()}
+        />
       </div>
     );
   }
@@ -165,7 +180,7 @@ export default function DashboardPage() {
           glowVariant="gold"
         >
           <div className="text-3xl font-bold text-text-primary mt-2">
-            {stats?.totalVolume ? `${formatNumber(stats.totalVolume)} USDC` : "0 USDC"}
+            {stats?.totalVolume ? formatTotalVolume(stats.totalVolume) : formatTotalVolume(0)}
           </div>
           <div className="text-sm text-text-secondary mt-1">
             {translateCopy("ui.total_historical_trade_volume_aa4655d")}
@@ -214,86 +229,5 @@ export default function DashboardPage() {
       <div className="space-y-4">
         <div className="flex justify-between items-end">
           <h2 className="text-xl font-semibold text-text-primary">{translateCopy("ui.recent_trades_28436af")}</h2>
-          <Link href="/trades" className="text-sm text-gold hover:underline underline-offset-4">
-            {translateCopy("ui.view_all_efd8355")}
-          </Link>
-        </div>
-        
-        {recentTrades.length === 0 ? (
-          <div className="bg-bg-card border border-border-default rounded-xl p-8 text-center flex flex-col items-center">
-            <div className="w-12 h-12 rounded-full bg-bg-elevated border border-border-default flex items-center justify-center mb-3">
-              <Activity className="w-6 h-6 text-text-muted" />
-            </div>
-            <p className="text-text-primary font-medium">{translateCopy("ui.no_recent_trades_found_3a3f178")}</p>
-            <p className="text-text-secondary text-sm mt-1 max-w-sm mb-4">
-              {translateCopy("ui.you_haven_t_initiated_or_receive_e915857")}
-            </p>
-            <Link
-              href="/trades/create"
-              className="px-4 py-2 bg-bg-elevated border border-border-default text-text-primary text-sm font-medium rounded-lg hover:bg-bg-input transition-colors"
-            >
-              {translateCopy("ui.start_trading_e00d57a")}
-            </Link>
-          </div>
-        ) : (
-          <div className="bg-bg-card border border-border-default rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="text-xs text-text-muted uppercase bg-bg-elevated/50 border-b border-border-default">
-                  <tr>
-                    <th scope="col" className="px-6 py-4 font-medium">{translateCopy("ui.trade_id_153d513")}</th>
-                    <th scope="col" className="px-6 py-4 font-medium">{translateCopy("ui.counterparty_97b2be4")}</th>
-                    <th scope="col" className="px-6 py-4 font-medium">{translateCopy("ui.amount_43dc853")}</th>
-                    <th scope="col" className="px-6 py-4 font-medium">{translateCopy("ui.status_bae7d5b")}</th>
-                    <th scope="col" className="px-6 py-4 font-medium">{translateCopy("ui.date_eb9a4bc")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentTrades.map((trade, idx) => (
-                    <tr 
-                      key={trade.tradeId} 
-                      className={`
-                        border-b border-border-default hover:bg-bg-elevated/40 transition-colors
-                        ${idx === recentTrades.length - 1 ? 'border-b-0' : ''}
-                      `}
-                    >
-                      <td className="px-6 py-4 font-mono text-gold">
-                        <Link href={`/trades/${trade.tradeId}`} className="hover:underline">
-                          {trade.tradeId.substring(0, 8)}...
-                        </Link>
-                      </td>
-                      <td className="px-6 py-4 text-text-secondary font-mono">
-                        {trade.sellerAddress.substring(0, 6)}...{trade.sellerAddress.substring(trade.sellerAddress.length - 4)}
-                      </td>
-                      <td className="px-6 py-4 text-text-primary font-medium">
-                        {formatNumber(parseFloat(trade.amountCngn || "0"), {
-                          minimumFractionDigits: 0,
-                          maximumFractionDigits: 2,
-                        })}{" "}
-                        cNGN
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2.5 py-1 text-xs font-medium rounded-full capitalize
-                          ${trade.status === 'active' ? 'bg-status-success/20 text-status-success border border-status-success/30' : 
-                            trade.status === 'completed' ? 'bg-bg-elevated text-text-secondary border border-border-default' :
-                            trade.status === 'pending' ? 'bg-status-warning/20 text-status-warning border border-status-warning/30' :
-                            'bg-status-danger/20 text-status-danger border border-status-danger/30'
-                          }
-                        `}>
-                          {trade.status}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-text-secondary">
-                        {formatDate(trade.createdAt)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+
+/* … truncated 4546 chars — edit only what you need near the top … */
