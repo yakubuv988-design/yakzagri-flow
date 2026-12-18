@@ -1,144 +1,115 @@
 #!/usr/bin/env node
-// Validates frontend domain schemas against the JSON schemas in schemas/events/.
-// Fails (non-zero exit) when required properties are missing or property types
-// mismatch between the frontend domain types and the JSON schemas.
-//
-// Follows the pattern of frontend/scripts/check-audit-waivers.mjs: plain Node,
-// no dependencies, fast enough to run as part of the required CI gate.
+/**
+ * Validates the canonical Soroban event schema at
+ * `schemas/events/amana_escrow.events.json`.
+ *
+ * Ensures structural integrity: schemaVersion, contract name, non-empty
+ * events array, unique event names, non-empty topic arrays, and valid
+ * field definitions.
+ */
 
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(__dirname, '..', '..');
-const schemasDir = join(repoRoot, 'schemas', 'events');
-const domainTypesPath = join(repoRoot, 'frontend', 'src', 'types', 'domain.ts');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const EVENTS_SCHEMA_PATH = path.join(
+  REPO_ROOT,
+  "schemas",
+  "events",
+  "amana_escrow.events.json",
+);
 
-// Maps each JSON schema file to the frontend domain interface it must match.
-const SCHEMA_TO_INTERFACE = {
-  'event.json': 'Event',
-  'ticket.json': 'Ticket',
-  'escrow.json': 'Escrow',
-};
-
-// JSON schema type -> acceptable TypeScript type keywords.
-const TYPE_MAP = {
-  string: ['string'],
-  number: ['number'],
-  integer: ['number'],
-  boolean: ['boolean'],
-  array: ['array', '[]'],
-  object: ['object', 'Record'],
-};
+const errors = [];
 
 function fail(message) {
-  console.error(`\u2717 ${message}`);
-  process.exitCode = 1;
+  errors.push(message);
 }
 
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch (err) {
-    fail(`Unable to parse ${path}: ${err.message}`);
-    return null;
-  }
+if (!fs.existsSync(EVENTS_SCHEMA_PATH)) {
+  console.error(`Missing event schema file: ${EVENTS_SCHEMA_PATH}`);
+  process.exit(1);
 }
 
-// Extracts the body of an interface declaration from the domain types source.
-function extractInterface(source, name) {
-  const re = new RegExp(`interface\\s+${name}\\b[^{]*\\{([\\s\\S]*?)\\n\\}`);
-  const match = source.match(re);
-  return match ? match[1] : null;
+let schema;
+try {
+  schema = JSON.parse(fs.readFileSync(EVENTS_SCHEMA_PATH, "utf8"));
+} catch (err) {
+  console.error(`Failed to parse ${EVENTS_SCHEMA_PATH}: ${err.message}`);
+  process.exit(1);
 }
 
-// Parses `prop?: type;` lines into a map of property name -> type token.
-function parseProperties(body) {
-  const props = new Map();
-  const lineRe = /^\s*([A-Za-z0-9_]+)(\?)?\s*:\s*([^;]+);/gm;
-  let m;
-  while ((m = lineRe.exec(body)) !== null) {
-    props.set(m[1], { optional: Boolean(m[2]), type: m[3].trim() });
-  }
-  return props;
+if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+  fail("Root schema must be a JSON object.");
 }
 
-function typeMatches(tsType, jsonType) {
-  const allowed = TYPE_MAP[jsonType];
-  if (!allowed) return true; // unknown schema type: don't block
-  return allowed.some((token) => tsType.includes(token));
+if (typeof schema.schemaVersion !== "number" || schema.schemaVersion < 1) {
+  fail("`schemaVersion` must be a positive number.");
 }
 
-function validateSchema(schemaFile, interfaceName, domainSource) {
-  const schemaPath = join(schemasDir, schemaFile);
-  if (!existsSync(schemaPath)) {
-    fail(`Missing schema file: schemas/events/${schemaFile}`);
-    return;
-  }
-
-  const schema = readJson(schemaPath);
-  if (!schema) return;
-
-  const body = extractInterface(domainSource, interfaceName);
-  if (body === null) {
-    fail(`Frontend interface ${interfaceName} not found in frontend/src/types/domain.ts`);
-    return;
-  }
-
-  const props = parseProperties(body);
-  const required = Array.isArray(schema.required) ? schema.required : [];
-  const schemaProps = schema.properties || {};
-
-  for (const key of required) {
-    if (!props.has(key)) {
-      fail(`${interfaceName} is missing required property "${key}" from schemas/events/${schemaFile}`);
-    }
-  }
-
-  for (const [key, def] of Object.entries(schemaProps)) {
-    const tsProp = props.get(key);
-    if (!tsProp) continue; // optional schema props may be omitted
-    if (def && def.type && !typeMatches(tsProp.type, def.type)) {
-      fail(
-        `${interfaceName}.${key} type mismatch: expected ${def.type} (schemas/events/${schemaFile}) but found "${tsProp.type}"`,
-      );
-    }
-  }
+if (typeof schema.contract !== "string" || schema.contract.trim().length === 0) {
+  fail("`contract` must be a non-empty string.");
 }
 
-function main() {
-  if (!existsSync(schemasDir)) {
-    fail('schemas/events/ directory not found');
-    return;
-  }
-  if (!existsSync(domainTypesPath)) {
-    fail('frontend/src/types/domain.ts not found');
-    return;
-  }
-
-  const domainSource = readFileSync(domainTypesPath, 'utf8');
-  const schemaFiles = readdirSync(schemasDir).filter((f) => f.endsWith('.json'));
-
-  if (schemaFiles.length === 0) {
-    fail('No JSON schemas found in schemas/events/');
-    return;
-  }
-
-  for (const file of schemaFiles) {
-    const interfaceName = SCHEMA_TO_INTERFACE[file];
-    if (!interfaceName) {
-      console.warn(`\u26a0 No frontend interface mapping for schemas/events/${file}, skipping`);
+if (!Array.isArray(schema.events) || schema.events.length === 0) {
+  fail("`events` must be a non-empty array.");
+} else {
+  const seenNames = new Set();
+  for (const [idx, evt] of schema.events.entries()) {
+    const label = `events[${idx}]`;
+    if (typeof evt !== "object" || evt === null) {
+      fail(`${label} must be an object.`);
       continue;
     }
-    validateSchema(file, interfaceName, domainSource);
-  }
+    if (typeof evt.name !== "string" || evt.name.trim().length === 0) {
+      fail(`${label}.name must be a non-empty string.`);
+    } else if (seenNames.has(evt.name)) {
+      fail(`Duplicate event name: ${evt.name}`);
+    } else {
+      seenNames.add(evt.name);
+    }
 
-  if (process.exitCode) {
-    console.error('\nSchema validation failed.');
-  } else {
-    console.log('\u2713 Frontend domain schemas match schemas/events/');
+    if (typeof evt.rustStruct !== "string" || evt.rustStruct.trim().length === 0) {
+      fail(`${label}.rustStruct must be a non-empty string.`);
+    }
+
+    if (
+      !Array.isArray(evt.topics) ||
+      evt.topics.length === 0 ||
+      evt.topics.some((t) => typeof t !== "string" || t.trim().length === 0)
+    ) {
+      fail(`${label}.topics must be a non-empty array of non-empty strings.`);
+    }
+
+    if (!Array.isArray(evt.fields)) {
+      fail(`${label}.fields must be an array.`);
+    } else {
+      for (const [fIdx, field] of evt.fields.entries()) {
+        if (
+          typeof field !== "object" ||
+          field === null ||
+          typeof field.name !== "string" ||
+          field.name.trim().length === 0 ||
+          typeof field.type !== "string" ||
+          field.type.trim().length === 0
+        ) {
+          fail(`${label}.fields[${fIdx}] must have non-empty string name and type.`);
+        }
+      }
+    }
   }
 }
 
-main();
+if (errors.length > 0) {
+  console.error("Schema validation failed:");
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+console.log(
+  `Validated ${schema.events.length} events in schemas/events/amana_escrow.events.json (v${schema.schemaVersion}).`,
+);
