@@ -60,19 +60,19 @@ export function validateDeliveryDeadline(
   now: number = Date.now()
 ): string | null {
   if (value === null || value === undefined || value === "") {
-    return "Select an expected delivery date";
+    return t("validation.deliveryDeadlineRequired");
   }
   const timestamp =
     value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
   if (isNaN(timestamp)) {
-    return "Enter a valid delivery date";
+    return t("validation.deliveryDeadlineInvalid");
   }
   const diff = timestamp - now;
   if (diff < MIN_DELIVERY_DEADLINE_MS) {
-    return "Delivery date must be at least 1 hour in the future";
+    return t("validation.deliveryDeadlineMin");
   }
   if (diff > MAX_DELIVERY_DEADLINE_MS) {
-    return "Delivery date cannot be more than 180 days in the future";
+    return t("validation.deliveryDeadlineMax");
   }
   return null;
 }
@@ -80,40 +80,40 @@ export function validateDeliveryDeadline(
 export function createStep1Schema() {
   return z
   .object({
-    commodity: z.string().min(1, "Select a commodity"),
+    commodity: z.string().min(1, { error: () => t("validation.selectCommodity") }),
     quantity: z.string().refine(
       (val) => {
         const n = parseFloat(val);
         return !isNaN(n) && n > 0;
       },
-      { message: "Quantity must be greater than 0" }
+      { error: () => t("validation.quantityGreaterThanZero") }
     ),
-    unit: z.enum(COMMODITY_UNITS, { message: "Select a valid unit" }),
+    unit: z.enum(COMMODITY_UNITS, { error: () => t("validation.selectValidUnit") }),
     pricePerUnit: z.string().refine(
       (val) => {
         const n = parseFloat(val);
         return !isNaN(n) && n > 0;
       },
-      { message: "Price must be greater than 0" }
+      { error: () => t("validation.priceGreaterThanZero") }
     ),
     currency: z.string().min(1),
     buyerAddress: z.string().optional(),
     sellerAddress: z.string().refine(
       (val) => isValidStellarAddress(val),
-      { message: "Invalid Stellar public key" }
+      { error: () => t("validation.invalidStellarAddress") }
     ),
     deliveryDeadline: z
       .union([z.string(), z.number(), z.date()])
       .optional()
       .refine((val) => val === undefined || validateDeliveryDeadline(val) === null, {
-        message: "Delivery date must be at least 1 hour and no more than 180 days in the future",
+        error: () => t("validation.deliveryDeadlineRange"),
       }),
   })
   .superRefine((data, ctx) => {
     if (isSelfEscrowAddress(data.buyerAddress, data.sellerAddress)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Buyer and seller Stellar addresses cannot be identical",
+        message: t("validation.selfEscrowAddress"),
         path: ["sellerAddress"],
       });
     }
@@ -141,7 +141,7 @@ export function createStep2Schema() {
         const n = parseInt(val);
         return !isNaN(n) && n >= 1 && n <= 90;
       },
-      { message: t("validation.deliveryWindowRange") }
+      { error: () => t("validation.deliveryWindowRange") }
     ),
   });
 }
@@ -152,12 +152,12 @@ export const step3Schema = z
   .object({
     commodity: z.string().min(1),
     quantity: z.string().min(1),
-    unit: z.enum(COMMODITY_UNITS, { message: "Select a valid unit" }),
+    unit: z.enum(COMMODITY_UNITS, { error: () => t("validation.selectValidUnit") }),
     pricePerUnit: z.string().min(1),
     currency: z.string().min(1),
     buyerAddress: z.string().optional(),
     sellerAddress: z.string().refine((val) => isValidStellarAddress(val), {
-      message: "Invalid Stellar public key",
+      error: () => t("validation.invalidStellarAddress"),
     }),
     buyerRatio: z.number(),
     sellerRatio: z.number(),
@@ -167,7 +167,7 @@ export const step3Schema = z
     if (isSelfEscrowAddress(data.buyerAddress, data.sellerAddress)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Buyer and seller Stellar addresses cannot be identical",
+        message: t("validation.selfEscrowAddress"),
         path: ["sellerAddress"],
       });
     }
@@ -183,7 +183,7 @@ export function validateStep1(
 ): Record<string, string> {
   const payload =
     buyerAddress && !data.buyerAddress ? { ...data, buyerAddress } : data;
-  const result = step1Schema.safeParse(payload);
+  const result = createStep1Schema().safeParse(payload);
   const errors: Record<string, string> = {};
   if (!result.success) {
     for (const issue of result.error.issues) {

@@ -36,20 +36,20 @@ export const TradeSchema = z.object({
   sellerAddress: stellarAddressField("Seller address is required"),
   amountCngn: z
     .string()
-    .regex(/^\d+(\.\d+)?$/, t("validation.amountPositiveNumber")),
+    .regex(/^\d+(\.\d+)?$/, () => t("validation.amountPositiveNumber")),
   buyerLossBps: z
     .number()
-    .int(t("validation.wholeNumber"))
-    .min(0, t("validation.nonNegative"))
-    .max(10000, t("validation.maxBps")),
+    .int(() => t("validation.wholeNumber"))
+    .min(0, () => t("validation.nonNegative"))
+    .max(10000, () => t("validation.maxBps")),
   sellerLossBps: z
     .number()
-    .int(t("validation.wholeNumber"))
-    .min(0, t("validation.nonNegative"))
-    .max(10000, t("validation.maxBps")),
-  status: z.string().min(1, t("validation.statusRequired")),
-  createdAt: z.string().min(1, t("validation.createdAtRequired")),
-  updatedAt: z.string().min(1, t("validation.updatedAtRequired")),
+    .int(() => t("validation.wholeNumber"))
+    .min(0, () => t("validation.nonNegative"))
+    .max(10000, () => t("validation.maxBps")),
+  status: z.string().min(1, () => t("validation.statusRequired")),
+  createdAt: z.string().min(1, () => t("validation.createdAtRequired")),
+  updatedAt: z.string().min(1, () => t("validation.updatedAtRequired")),
 });
 
 export type Trade = z.infer<typeof TradeSchema>;
@@ -57,20 +57,20 @@ export type Trade = z.infer<typeof TradeSchema>;
 export const WalletSchema = z.object({
   balance: z
     .string()
-    .regex(/^\d+(\.\d+)?$/, t("validation.balanceNonNegative")),
-  asset: z.string().min(1, t("validation.assetRequired")),
+    .regex(/^\d+(\.\d+)?$/, () => t("validation.balanceNonNegative")),
+  asset: z.string().min(1, () => t("validation.assetRequired")),
 });
 
 export type Wallet = z.infer<typeof WalletSchema>;
 
 export const DisputeSchema = z.object({
-  tradeId: z.string().min(1, t("validation.tradeIdRequired")),
+  tradeId: z.string().min(1, () => t("validation.tradeIdRequired")),
   reason: z
     .string()
-    .min(10, t("validation.reasonMinLength"))
-    .max(500, t("validation.reasonMaxLength")),
+    .min(10, () => t("validation.reasonMinLength"))
+    .max(500, () => t("validation.reasonMaxLength")),
   category: z.enum(["quality", "delivery", "payment", "fraud", "other"], {
-    message: t("validation.invalidDisputeCategory"),
+    message: () => t("validation.invalidDisputeCategory"),
   }),
   evidenceCids: z.array(z.string().min(1)).optional(),
 });
@@ -80,14 +80,14 @@ export type Dispute = z.infer<typeof DisputeSchema>;
 export const ManifestSchema = z.object({
   driverName: z
     .string()
-    .min(2, t("validation.driverNameMinLength"))
-    .max(100, t("validation.driverNameMaxLength")),
+    .min(2, () => t("validation.driverNameMinLength"))
+    .max(100, () => t("validation.driverNameMaxLength")),
   driverPhone: z
     .string()
-    .regex(/^\+?[0-9\s\-().]{7,20}$/, t("validation.invalidPhoneFormat")),
+    .regex(/^\+?[0-9\s\-().]{7,20}$/, () => t("validation.invalidPhoneFormat")),
   licensePlate: PlateNumberSchema,
-  vehicleType: z.string().max(50, t("validation.vehicleTypeMaxLength")).optional(),
-  notes: sanitizedNotes(500, t("validation.notesMaxLength")).optional(),
+  vehicleType: z.string().max(50, () => t("validation.vehicleTypeMaxLength")).optional(),
+  notes: sanitizedNotes(500, () => t("validation.notesMaxLength")).optional(),
 });
 
 export type Manifest = z.infer<typeof ManifestSchema>;
@@ -130,7 +130,7 @@ export type NotificationPreferencesResponse = z.infer<
 >;
 
 export const ApiErrorSchema = z.object({
-  message: z.string().min(1, t("validation.errorMessageRequired")),
+  message: z.string().min(1, () => t("validation.errorMessageRequired")),
   code: z.string().optional(),
   details: z.unknown().optional(),
 });
