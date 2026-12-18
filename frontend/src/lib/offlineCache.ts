@@ -48,6 +48,11 @@ const STORAGE_PREFIX = "amana_cache_v1";
  * wallet/notification state, offline write queue).  These are purged on
  * explicit wallet disconnect (see useAuth.signOut).
  */
+export const PRESERVED_PREFERENCE_KEYS: readonly string[] = [
+  "amana-theme-preference",
+  "amana-locale",
+];
+
 export const SENSITIVE_STORAGE_KEYS: readonly string[] = [
   "offlineCache",
   "notificationStore",
@@ -306,8 +311,9 @@ export function purgeSensitiveStorage(): void {
   // Structured cache namespace (trades, notifications).
   cacheClearAll();
 
-  // Known user-scoped keys.
+  // Known user-scoped keys (explicitly preserving non-sensitive UI preferences).
   for (const key of SENSITIVE_STORAGE_KEYS) {
+    if (PRESERVED_PREFERENCE_KEYS.includes(key)) continue;
     try {
       localStorage.removeItem(key);
     } catch {

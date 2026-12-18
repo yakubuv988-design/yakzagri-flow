@@ -7,7 +7,7 @@ import React, {
   useState,
   type ReactNode,
 } from "react";
-import { cacheClearAll } from "../lib/offlineCache";
+import { purgeSensitiveStorage } from "../lib/offlineCache";
 import {
   signMessage,
 } from "@stellar/freighter-api";
@@ -20,12 +20,7 @@ import { decodeTokenPayload, getTokenExpiryMs, isTokenExpired, isTokenValid } fr
 const TOKEN_STORAGE_KEY = "amana_jwt";
 const TOKEN_ADDRESS_STORAGE_KEY = "amana_jwt_address";
 
-// User-scoped localStorage caches that must be purged on explicit wallet disconnect.
-const USER_SCOPED_STORAGE_KEYS = [
-  "offlineCache",
-  "notificationStore",
-  "tradeDrafts",
-] as const;
+
 
 // Refresh the session this long before the backend-issued JWT actually expires.
 const REFRESH_BUFFER_MS = 60 * 1000;
@@ -78,9 +73,7 @@ function clearStoredToken(): void {
 function clearUserScopedCaches(): void {
   if (typeof window === "undefined") return;
   try {
-    for (const key of USER_SCOPED_STORAGE_KEYS) {
-      localStorage.removeItem(key);
-    }
+    purgeSensitiveStorage();
   } catch (error) {
     console.warn("Failed to clear user-scoped caches:", error);
   }
