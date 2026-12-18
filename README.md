@@ -46,14 +46,25 @@ pnpm dev
 
 ### Common scripts (run inside `frontend/`)
 
-| Script | Description |
-|--------|-------------|
-| `pnpm dev` | Start the Next.js dev server |
-| `pnpm build` | Production build |
-| `pnpm start` | Start the production server |
-| `pnpm lint` | ESLint |
-| `pnpm test` | Jest unit + component tests |
-| `pnpm exec playwright test` | Playwright e2e + visual tests |
+| Script | Command (`frontend/package.json`) | Description |
+|--------|-----------------------------------|-------------|
+| `pnpm dev` | `next dev` | Start the Next.js dev server |
+| `pnpm build` | `node scripts/verify-sri.mjs && next build` | Verify SRI hashes and run production build |
+| `pnpm start` | `next start` | Start the production server |
+| `pnpm lint` | `eslint` | Run ESLint |
+| `pnpm typecheck` | `tsc --noEmit` | Run TypeScript type checks |
+| `pnpm tokens:build` | `node scripts/generate-design-tokens.mjs` | Generate design tokens |
+| `pnpm tokens:check` | `node scripts/generate-design-tokens.mjs --check` | Check design token parity |
+| `pnpm security:check` | `node scripts/check-security-baseline.mjs` | Verify security baseline |
+| `pnpm sri:check` | `node scripts/verify-sri.mjs` | Verify Subresource Integrity hashes |
+| `pnpm test` | `jest --config jest.config.ts` | Run Jest unit + component tests |
+| `pnpm test:watch` | `jest --config jest.config.ts --watch` | Run Jest in watch mode |
+| `pnpm test:coverage` | `jest --config jest.config.ts --coverage` | Run Jest with coverage report |
+| `pnpm test:pact` | `jest --config jest.config.ts --runTestsByPath tests/pact/trades.pact.spec.ts --runInBand` | Run Pact contract tests |
+| `pnpm test:visual` | `playwright test` | Run Playwright e2e + visual regression tests |
+| `pnpm test:visual:update` | `playwright test --update-snapshots` | Update Playwright visual snapshots |
+| `pnpm analyze` | `ANALYZE=true next build` | Build with bundle analyzer enabled |
+| `pnpm bundle:check` | `node scripts/check-bundle-budget.mjs` | Check bundle size budget |
 
 ### Backend API
 
