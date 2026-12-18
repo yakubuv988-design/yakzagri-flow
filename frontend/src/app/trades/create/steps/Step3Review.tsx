@@ -90,6 +90,7 @@ export function Step3Review({ onCreated, completedTrade, onStartNewTrade }: Step
   const [xdrMaxTime, setXdrMaxTime] = useState<number | null>(null);
   const [xdrExpired, setXdrExpired] = useState(false);
   const [refreshingXdr, setRefreshingXdr] = useState(false);
+  const [queuedOffline, setQueuedOffline] = useState(false);
 
   const qty = parseFloat(data.quantity);
   const price = parseFloat(data.pricePerUnit);
@@ -110,7 +111,6 @@ export function Step3Review({ onCreated, completedTrade, onStartNewTrade }: Step
   const quantityDisplay = data.quantity
     ? `${data.quantity}${data.unit ? ` ${data.unit}` : ""}`
     : "—";
-======
 
   const amountUsdc = !isNaN(rawAmount) && rawAmount > 0 ? rawAmount.toFixed(7) : "0";
   const maxSlippageAmount =
@@ -190,6 +190,34 @@ export function Step3Review({ onCreated, completedTrade, onStartNewTrade }: Step
       return;
     }
 
+    // Offline path: enqueue locally with an idempotency key so the trade is
+    // replayed automatically once connectivity returns.
+    if (isOffline) {
+      try {
+        const idempotencyKey = getOrCreateIdempotencyKey(dedupKey);
+        enqueue({
+          id: idempotencyKey,
+          type: "create-trade",
+          payload: parsed.data,
+          idempotencyKey,
+          createdAt: Date.now(),
+        });
+        registerAction(dedupKey);
+        setQueuedOffline(true);
+        setError(null);
+        addToastWithCorrelation({
+          type: "info",
+          title: translateCopy("Trade queued offline"),
+          message: translateCopy(
+            "Your trade was saved locally and will be submitted automatically when you reconnect."
+          ),
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to queue trade offline.");
+      }
+      return;
+    }
+
     try {
       // Action de-duplication window preventing double-submit (rapid triple-click yields single intent)
       const dedupKey = `create-trade:${data.sellerAddress}:${amountUsdc}:${buyerLossBps}`;
@@ -200,329 +228,130 @@ export function Step3Review({ onCreated, completedTrade, onStartNewTrade }: Step
         return;
       }
 
-      if (!isFormValid) {
-        setError("Please complete all required fields with valid values before submitting.");
-        return;
-      }
-
-      // Validate against the shared domain schema — same rules the backend
-      // enforces — so we never fire a request the server will reject with a 400.
-      const payload = {
-        sellerAddress: data.sellerAddress.trim(),
-        amountUsdc,
-        buyerLossBps,
-        sellerLossBps,
-      };
-      const parsed = createTradeInputSchema.safeParse(payload);
-      if (!parsed.success) {
-        const errs = fieldErrors(parsed.error);
-        setError(errs._form ?? Object.values(errs)[0] ?? "Trade details are invalid.");
-        return;
-      }
-
-      const requestPayload = {
-        sellerAddress: parsed.data.sellerAddress,
-        amountUsdc: parsed.data.amountUsdc,
-        buyerLossBps,
-        sellerLossBps,
-      };
-
-      const correlationId = generateCorrelationId();
-      const idempotencyKey = getOrCreateIdempotencyKey(address, dedupKey);
-      registerAction(dedupKey, correlationId, idempotencyKey);
-
-      clearIdempotencyKey(address, dedupKey);
-      setTradeId(submission.tradeId);
-      setTxHash(submission.transactionHash);
-      onCreated?.({ tradeId: submission.tradeId, transactionHash: submission.transactionHash });
-      updateToast(correlationId, { type: "success", title: "Success", message: "Trade created — funds locked.", duration: 5000 });
-      // Clear draft on success
-      try { localStorage.removeItem("amana:draft-trade"); } catch {}
-    } catch (err) {
-      if (!navigator.onLine) {
-        enqueue({
-          type: "create-trade",
-          endpoint: "/trades",
-          method: "POST",
-          body: requestPayload,
-          idempotencyKey,
-          correlationId,
-        });
-        // Pending-state UX showing what will send
-        addToastWithCorrelation({
-          type: "info",
-          title: "Queued offline",
-          message: `Draft trade (${data.commodity} ${amountUsdc} cNGN) will send when reconnected.`,
-          correlationId,
-          duration: 6000,
-        });
-        // Keep draft in localStorage (TradeContext) — survives refresh/restart via TradeContext persistence
-        setError(null);
-        return;
-      }
-
+      submittingRef.current = true;
       setLoading(true);
       setError(null);
-      // Unified toast contract: pending w/ correlation ID
-      addToastWithCorrelation({ type: "info", title: "In progress", message: "Locking funds…", correlationId, duration: 0 });
 
-      try {
-        const submission = await submitTradeCreation(token, requestPayload, {
-          idempotencyKey,
-          correlationId,
-        });
+      const result = await submitTradeCreation({
+        token,
+        payload: parsed.data,
+        idempotencyKey: getOrCreateIdempotencyKey(dedupKey),
+        correlationId: generateCorrelationId(),
+      });
 
-        clearIdempotencyKey(address, dedupKey);
-        setTradeId(submission.tradeId);
-        setTxHash(submission.transactionHash);
-        updateToast(correlationId, { type: "success", title: "Success", message: "Trade created — funds locked.", duration: 5000 });
-        // Clear draft on success
-        try { localStorage.removeItem("amana:draft-trade"); } catch {}
-      } catch (err) {
-        if (!navigator.onLine) {
-          enqueue({
-            type: "create-trade",
-            endpoint: "/trades",
-            method: "POST",
-            body: requestPayload,
-            idempotencyKey,
-            correlationId,
-          });
-          router.push('/trades/queue');
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Failed to submit trade');
-      } finally {
-        setLoading(false);
-      }
+      registerAction(dedupKey);
+      clearIdempotencyKey(dedupKey);
+      setTxHash(result.transactionHash);
+      setTradeId(result.tradeId);
+      onCreated?.(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create trade.");
     } finally {
       submittingRef.current = false;
+      setLoading(false);
     }
   };
 
-  const displayedTradeId = completedTrade?.tradeId ?? tradeId;
-  const displayedTxHash = completedTrade?.transactionHash ?? txHash;
-
-  if (displayedTradeId && displayedTxHash) {
-    return (
-    <div className="step-review">
-      <h2>{translateCopy("ui.review_trade_56119c6")}</h2>
-
-      <div className="review-summary">
-        <div>
-          <p className="text-text-primary font-semibold text-lg">{translateCopy("ui.trade_created_c6d612a")}</p>
-          <p className="text-text-secondary text-sm mt-1">{translateCopy("ui.funds_locked_in_escrow_vault_b134ccb")}</p>
-        </div>
-        <div className="w-full rounded-lg bg-bg-elevated border border-border-default px-4 py-3 text-left">
-          <p className="text-xs text-text-muted mb-1">{translateCopy("ui.trade_id_153d513")}</p>
-          <p className="text-emerald font-mono text-sm break-all">{displayedTradeId}</p>
-        </div>
-        <div className="w-full rounded-lg bg-bg-elevated border border-border-default px-4 py-3 text-left">
-          <p className="text-xs text-text-muted mb-1">{translateCopy("ui.transaction_hash_7534364")}</p>
-          <p className="text-emerald font-mono text-sm break-all">{displayedTxHash}</p>
-        </div>
-        <button
-          onClick={() => router.push(`/trades/${displayedTradeId}`)}
-          className="h-12 w-full flex items-center justify-center rounded-full bg-gradient-gold-cta text-text-inverse font-semibold"
+  return (
+    <div className="space-y-6">
+      {isOffline && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
         >
-          {translateCopy("ui.view_trade_details_c527f5b")}
-        </button>
-        <Link
-          href="/trades"
-          className="text-sm text-text-secondary hover:text-text-primary"
-        >
-          {translateCopy("ui.view_all_trades_20304ec")}
-        </Link>
-        {onStartNewTrade && (
-          <button
-            type="button"
-            onClick={onStartNewTrade}
-            className="text-sm text-text-secondary hover:text-text-primary"
-          >
-            {translateCopy("ui.start_new_trade")}
-          </button>
-        )}
-      </div>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="flex flex-col items-center gap-6 py-6 text-center">
-        <div className="w-16 h-16 rounded-full bg-gold/10 flex items-center justify-center">
-          <svg className="w-8 h-8 text-gold" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-          </svg>
-        </div>
-        <div>
-          <p className="text-text-primary font-semibold text-lg">{translateCopy("ui.authentication_required_fbbe499")}</p>
-          <p className="text-text-secondary text-sm mt-1">
-            {isWalletConnected
-              ? "Sign in with your wallet to create trades."
-              : "Connect your Freighter wallet to create trades."}
+          <p className="font-medium">{translateCopy("You are currently offline")}</p>
+          <p className="mt-1">
+            {translateCopy(
+              "Submitting now will queue this trade locally with an idempotency key and replay it automatically once connectivity returns."
+            )}
           </p>
         </div>
-        <button
-          onClick={() => isWalletConnected ? authenticate() : connectWallet()}
-          disabled={loading}
-          className="h-12 w-full flex items-center justify-center rounded-full bg-gradient-gold-cta text-text-inverse font-semibold disabled:opacity-50"
-        >
-          {isWalletConnected ? "Sign In" : "Connect Wallet"}
-        </button>
-        <button
-          onClick={() => setStep(2)}
-          className="text-sm text-text-secondary hover:text-text-primary"
-        >
-          {translateCopy("ui.go_back_f03e2d0")}
-        </button>
-      </div>
-    );
-  }
+      )}
 
-  return (
-    <div className="flex flex-col gap-6">
-      <div className="rounded-lg bg-bg-elevated border border-border-default px-4 divide-y divide-border-default">
-        <ReviewRow label="Commodity" value={data.commodity} />
-        <ReviewRow label="Quantity" value={quantityDisplay} />
-        <ReviewRow label="Unit Price (auto)" value={`${data.currency} ${unitPriceDisplay}`} />
-        <ReviewRow label="Price per unit" value={`${data.currency} ${data.pricePerUnit}`} />
-        <ReviewRow label="Total Value" value={`${data.currency} ${total}`} />
-        <ReviewRow label="USDC Amount" value={`${amountUsdc} cNGN`} />
-        <ReviewRow label="Seller Address" value={data.sellerAddress} />
-        <ReviewRow label="Loss Ratio" value={`Buyer ${data.buyerRatio}% / Seller ${data.sellerRatio}%`} />
-        <ReviewRow label="Delivery Window" value={`${data.deliveryDays} days`} />
+      {queuedOffline && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-900"
+        >
+          <p className="font-medium">{translateCopy("Trade queued offline")}</p>
+          <p className="mt-1">
+            {translateCopy(
+              "It will be submitted automatically when you reconnect."
+            )}
+          </p>
+          <Link
+            href="/offline-queue"
+            className="mt-2 inline-block font-medium underline"
+          >
+            {translateCopy("Open Offline Queue Inspector")}
+          </Link>
+        </div>
+      )}
+
+      <div className="rounded-lg border border-border-default bg-surface-default p-4">
+        <ReviewRow label={translateCopy("Commodity")} value={data.commodity || "—"} />
+        <ReviewRow label={translateCopy("Quantity")} value={quantityDisplay} />
+        <ReviewRow label={translateCopy("Unit Price")} value={unitPriceDisplay} />
+        <ReviewRow label={translateCopy("Total")} value={total} />
+        <ReviewRow label={translateCopy("Seller Address")} value={data.sellerAddress || "—"} />
         <ReviewRow
-          label="Delivery Deadline"
-          value={formatDeliveryWindowSummary(data.deliveryDeadline)}
+          label={translateCopy("Delivery Window")}
+          value={formatDeliveryWindowSummary(data) || "—"}
         />
-        {data.notes && <ReviewRow label="Notes" value={data.notes} />}
-      </div>
-
-      {/* Stellar path-payment slippage tolerance selector */}
-      <div className="rounded-lg bg-bg-elevated border border-border-default px-4 py-3 flex flex-col gap-2" data-testid="slippage-tolerance-section">
-        <div className="flex items-center justify-between">
-          <span className="text-sm text-text-secondary">Path-Payment Slippage Tolerance</span>
-          <span className="text-xs text-text-muted">Max spend: {maxSlippageAmount} cNGN</span>
-        </div>
-        <div className="flex gap-2" role="group" aria-label="Slippage tolerance">
-          {SLIPPAGE_TOLERANCE_OPTIONS.map((opt) => {
-            const active = slippageTolerance === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSlippageTolerance(opt.value)}
-                className={`flex-1 py-1.5 px-3 rounded-md text-xs font-medium border transition-colors ${
-                  active
-                    ? "bg-gold-muted border-gold text-gold"
-                    : "bg-bg-input border-border-default text-text-secondary"
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Soroban transaction simulation fee & resource breakdown */}
-      <div className="rounded-lg bg-bg-elevated border border-border-default px-4 py-3 flex flex-col gap-2" data-testid="soroban-simulation-breakdown">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium text-text-primary">Soroban Simulation &amp; Fee Breakdown</span>
-          <span className="text-xs font-mono text-gold">{simulation.totalEstimatedFeeXlm} XLM</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2 text-xs text-text-secondary pt-1 border-t border-border-default">
-          <div>Base Inclusion Fee: <span className="text-text-primary font-mono">{simulation.baseFeeXlm} XLM</span></div>
-          <div>Soroban Resource Fee: <span className="text-text-primary font-mono">{simulation.resourceFeeXlm} XLM</span></div>
-          <div>CPU Instructions: <span className="text-text-primary font-mono">{simulation.cpuInstructions}</span></div>
-          <div>Ledger I/O: <span className="text-text-primary font-mono">{simulation.ledgerReads}R / {simulation.ledgerWrites}W</span></div>
-        </div>
-      </div>
-
-      {selfEscrow && (
-        <p role="alert" aria-live="polite" className="text-status-danger text-sm text-center">
-          Buyer and seller Stellar addresses cannot be identical.
-        </p>
-      )}
-
-      {preparedXdr && xdrMaxTime !== null && (
-        <XdrCountdownBadge
-          maxTime={xdrMaxTime}
-          onExpire={() => setXdrExpired(true)}
-        />
-      )}
-
-      <div className="rounded-lg bg-gold-muted border border-gold/20 px-4 py-3 text-sm text-gold">
-        {translateCopy("ui.by_submitting_you_authorize_a_st_2a21969")}{" "}{amountUsdc} {translateCopy("ui.cngn_in_the_amana_escrow_contrac_539a265")}
+        <ReviewRow label={translateCopy("Max Slippage")} value={`${slippageTolerance}% (${maxSlippageAmount})`} />
+        <ReviewRow label={translateCopy("Estimated Fee")} value={simulation.totalEstimatedFeeXlm} />
       </div>
 
       {error && (
-        <p role="alert" aria-live="polite" className="text-status-danger text-sm text-center">{error}</p>
-      )}
-      {pendingCount > 0 && (
-        <div className="rounded-lg bg-status-warning/10 border border-status-warning/30 px-4 py-3 flex items-center justify-between">
-          <span className="text-sm text-status-warning">{pendingCount} {translateCopy("ui.queued_action_s_will_send_when_o_186a14f")}</span>
-          <span className="text-xs text-text-muted">{translateCopy("ui.idempotency_keys_preserved_no_du_0f369d4")}</span>
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900">
+          {error}
         </div>
       )}
 
-      <div className="flex gap-3">
+      {preparedXdr && xdrMaxTime && (
+        <XdrCountdownBadge
+          maxTime={xdrMaxTime}
+          expired={xdrExpired}
+          onExpire={() => setXdrExpired(true)}
+          onRefresh={handleRefreshXdr}
+          refreshing={refreshingXdr}
+        />
+      )}
+
+      <div className="flex items-center justify-between gap-4">
         <button
-          disabled={loading}
+          type="button"
           onClick={() => setStep(2)}
-          className="flex-1 h-12 rounded-full border border-border-default text-text-secondary hover:border-border-hover transition-colors disabled:opacity-40"
+          className="rounded-lg border border-border-default px-4 py-2 text-sm font-medium text-text-primary"
         >
-          {translateCopy("common.back")}
+          {translateCopy("Back")}
         </button>
-        {xdrExpired ? (
-          <button
-            disabled={refreshingXdr}
-            onClick={() => void handleRefreshXdr()}
-            className="flex-1 h-12 rounded-full bg-gradient-gold-cta text-text-inverse font-semibold disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-          >
-            {refreshingXdr ? (
-              <>
-                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                  <path d="M12 2a10 10 0 0 1 10 10" />
-                </svg>
-                Refreshing…
-              </>
-            ) : (
-              "Refresh Quote / XDR"
-            )}
-          </button>
-        ) : (
-          <button
-            disabled={loading || !isFormValid}
-            onClick={() => setShowDisclaimer(true)}
-            className="flex-1 h-12 rounded-full bg-gradient-gold-cta text-text-inverse font-semibold disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-          >
-            {loading ? (
-              <>
-                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                  <path d="M12 2a10 10 0 0 1 10 10" />
-                </svg>
-                {translateCopy("ui.creating_trade_776cf21")}
-              </>
-            ) : (
-              translateCopy("ui.lock_funds_create_trade")
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => void handleSubmit()}
+          disabled={loading || !isFormValid}
+          className="rounded-lg bg-brand-primary px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {isOffline
+            ? translateCopy("Queue Trade Offline")
+            : translateCopy("Create Trade")}
+        </button>
       </div>
-      <LegalDisclaimerModal
-        isOpen={showDisclaimer}
-        onAccept={handleDisclaimerAccept}
-        onDecline={() => setShowDisclaimer(false)}
-        lossRatio={{ buyer: data.buyerRatio, seller: data.sellerRatio }}
-        tradeValueCngn={Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount.toFixed(2) : "0"}
-      />
+
+      {pendingCount > 0 && (
+        <p className="text-xs text-text-secondary">
+          {translateCopy("Pending offline trades")}: {pendingCount}
+        </p>
+      )}
+
+      {showDisclaimer && (
+        <LegalDisclaimerModal
+          onAccept={handleDisclaimerAccept}
+          onClose={() => setShowDisclaimer(false)}
+        />
+      )}
     </div>
   );
 }
-
-export default Step3Review;

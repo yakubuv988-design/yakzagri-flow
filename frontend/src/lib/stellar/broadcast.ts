@@ -122,6 +122,13 @@ export interface PollTransactionFailure {
 
 export type PollTransactionResult = PollTransactionSuccess | PollTransactionFailure;
 
+export type PollTransactionProgressStatus = "SUBMITTED" | "PENDING" | "RETRYING";
+
+export interface PollTransactionProgressMeta {
+  hash: string;
+  attempt: number;
+}
+
 export interface PollTransactionOptions {
   /** Maximum total time to poll before giving up. Defaults to 30s. */
   timeoutMs?: number;
@@ -133,6 +140,14 @@ export interface PollTransactionOptions {
   backoffFactor?: number;
   /** Optional abort signal to cancel polling. */
   signal?: AbortSignal;
+  /**
+   * Optional progress callback so callers can surface the transaction hash and
+   * explorer link while confirmation is pending (#569).
+   */
+  onStatusChange?: (
+    status: PollTransactionProgressStatus,
+    meta: PollTransactionProgressMeta,
+  ) => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -175,7 +190,8 @@ function extractErrorMessage(result: any): string {
  * Poll Soroban RPC `getTransaction` for a submitted transaction hash until it
  * reaches a terminal state (SUCCESS/FAILED) or the timeout elapses.
  *
- * Uses bounded exponential backoff between polls.
+ * Rotates across `rpcEndpoints()` on network or 5xx errors (#569), and uses
+ * bounded exponential backoff between polls.
  */
 export async function pollTransaction(
   hash: string,
@@ -186,10 +202,17 @@ export async function pollTransaction(
   const maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
   const backoffFactor = options.backoffFactor ?? DEFAULT_BACKOFF_FACTOR;
   const signal = options.signal;
+  const onStatusChange = options.onStatusChange;
+
+  const endpoints = rpcEndpoints();
+  let endpointIndex = 0;
+  let attempt = 0;
 
   const start = Date.now();
   let delay = initialDelayMs;
   let lastError: string | undefined;
+
+  onStatusChange?.("SUBMITTED", { hash, attempt });
 
   while (Date.now() - start < timeoutMs) {
     if (signal?.aborted) {
@@ -200,8 +223,12 @@ export async function pollTransaction(
       };
     }
 
+    attempt += 1;
+    const endpoint = endpoints[endpointIndex];
+    const hasNext = endpointIndex < endpoints.length - 1;
+
     try {
-      const response = await fetch(apiConfig.getStellarRpcUrl(), {
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -212,6 +239,17 @@ export async function pollTransaction(
         }),
         signal,
       });
+
+      if (response.status >= 500 && hasNext) {
+        trackFailure("rpc_poll_failover", {
+          attempt: endpointIndex + 1,
+          of: endpoints.length,
+          status: response.status,
+        });
+        endpointIndex += 1;
+        onStatusChange?.("RETRYING", { hash, attempt });
+        continue;
+      }
 
       const payload = await response.json().catch(() => null);
 
@@ -243,12 +281,9 @@ export async function pollTransaction(
           };
         }
 
-        // NOT_FOUND or PENDING — keep polling.
-        if (status && status !== "NOT_FOUND" && status !== "PENDING") {
-          lastError = `Unexpected transaction status: ${status}`;
-        }
+        onStatusChange?.("PENDING", { hash, attempt });
       }
-    } catch (err) {
+    } catch (error) {
       if (signal?.aborted) {
         return {
           status: "TIMEOUT",
@@ -256,15 +291,26 @@ export async function pollTransaction(
           error: "Polling aborted before transaction confirmed",
         };
       }
-      lastError = err instanceof Error ? err.message : String(err);
+
+      if (hasNext) {
+        trackFailure("rpc_poll_failover", {
+          attempt: endpointIndex + 1,
+          of: endpoints.length,
+          status: 0,
+        });
+        endpointIndex += 1;
+        onStatusChange?.("RETRYING", { hash, attempt });
+        continue;
+      }
+
+      lastError = error instanceof Error ? error.message : String(error);
     }
 
     const remaining = timeoutMs - (Date.now() - start);
     if (remaining <= 0) break;
 
-    const wait = Math.min(delay, remaining);
     try {
-      await sleep(wait, signal);
+      await sleep(Math.min(delay, remaining), signal);
     } catch {
       return {
         status: "TIMEOUT",
@@ -272,14 +318,12 @@ export async function pollTransaction(
         error: "Polling aborted before transaction confirmed",
       };
     }
-    delay = Math.min(delay * backoffFactor, maxDelayMs);
+    delay = Math.min(maxDelayMs, Math.round(delay * backoffFactor));
   }
 
   return {
     status: "TIMEOUT",
     hash,
-    error:
-      lastError ||
-      `Timed out after ${timeoutMs}ms waiting for transaction ${hash} to confirm`,
+    error: lastError ?? "Transaction confirmation timed out",
   };
 }

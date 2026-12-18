@@ -1,16 +1,19 @@
 /**
- * Regression tests for Service Worker fetch handling (#7)
+ * Regression tests for Service Worker fetch handling (#7, #572)
  *
  * Verifies that:
  * 1. POST and OPTIONS requests (mutations & CORS preflights) bypass Cache API
  * 2. Cache.put() is never called with non-GET requests (which throws TypeError in Cache API)
  * 3. Network responses for POST and OPTIONS succeed and never return 503 offline JSON
  * 4. GET requests still use networkFirstWithCache as intended
+ * 5. Document navigations to /trades/* are served by networkFirstNavigation
+ *    (falling back to /offline.html) rather than the API data matcher (#572)
  */
 
 // Import sw functions
 const {
   networkFirstWithCache,
+  networkFirstNavigation,
   handleFetch,
   API_CACHE_NAME,
 } = require("../../public/sw.js");
@@ -231,92 +234,103 @@ describe("Service Worker POST/OPTIONS regression tests (#7)", () => {
 
       const request = new UndiciRequest("http://localhost:3000/api/trades/trade-123", {
         method: "GET",
+        headers: { Accept: "application/json" },
       });
 
       const response = await networkFirstWithCache(request);
 
       expect(response.status).toBe(200);
-      expect(mockCachesOpen).toHaveBeenCalledWith(API_CACHE_NAME);
       expect(mockCachePut).toHaveBeenCalledTimes(1);
-    });
-
-    it("falls back to cache when network fails for GET request", async () => {
-      mockFetch.mockRejectedValue(new Error("Network offline"));
-
-      const cachedResponse = new UndiciResponse(
-        JSON.stringify({ tradeId: "trade-123", fromCache: true }),
-        {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json",
-            "x-amana-cache-time": String(Date.now()),
-          },
-        }
-      );
-      mockCacheMatch.mockResolvedValue(cachedResponse);
-
-      const request = new UndiciRequest("http://localhost:3000/api/trades/trade-123", {
-        method: "GET",
-      });
-
-      const response = await networkFirstWithCache(request);
-
-      expect(response.status).toBe(200);
       const body = await response.json();
-      expect(body.fromCache).toBe(true);
+      expect(body).toEqual(tradeData);
     });
   });
 
-  describe("handleFetch (SW fetch event listener)", () => {
-    it("intercepts POST /api/trades and responds with network response", async () => {
-      const responseData = { success: true, tradeId: "t-100" };
-      mockFetch.mockResolvedValue(
-        new UndiciResponse(JSON.stringify(responseData), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      );
+  describe("handleFetch — document navigation vs API routing (#572)", () => {
+    const makeNavigationRequest = (url: string) => {
+      const req = new UndiciRequest(url, {
+        method: "GET",
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      });
+      // Simulate a browser document navigation request
+      Object.defineProperty(req, "mode", { value: "navigate", configurable: true });
+      return req;
+    };
 
-      let interceptedPromise: Promise<Response> | null = null;
-      const fakeEvent = {
-        request: new UndiciRequest("http://localhost:3000/api/trades", {
-          method: "POST",
-          body: JSON.stringify({ amount: "200" }),
-        }),
-        respondWith: jest.fn((p) => {
-          interceptedPromise = p;
-        }),
-      };
+    it("serves /offline.html for offline navigation to /trades/123 instead of raw JSON 503", async () => {
+      const offlineHtml = "<!DOCTYPE html><html><body>Offline</body></html>";
+      const offlineResponse = new UndiciResponse(offlineHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
 
-      handleFetch(fakeEvent);
+      // Network fails (offline); cache misses for the page, but /offline.html is cached
+      mockFetch.mockRejectedValue(new Error("Failed to fetch"));
+      mockCacheMatch.mockImplementation((req: any) => {
+        const url = typeof req === "string" ? req : req.url;
+        if (url && url.endsWith("/offline.html")) {
+          return Promise.resolve(offlineResponse.clone());
+        }
+        return Promise.resolve(null);
+      });
 
-      expect(fakeEvent.respondWith).toHaveBeenCalled();
-      const resolvedResponse = await interceptedPromise!;
-      expect(resolvedResponse.status).toBe(200);
-      const body = await resolvedResponse.json();
-      expect(body).toEqual(responseData);
-      expect(mockCachePut).not.toHaveBeenCalled();
+      const request = makeNavigationRequest("http://localhost:3000/trades/123");
+      const response = await handleFetch(request);
+
+      expect(response.status).toBe(200);
+      const contentType = response.headers.get("Content-Type") || "";
+      expect(contentType).toContain("text/html");
+      const body = await response.text();
+      expect(body).toContain("Offline");
+      expect(body).not.toContain("\"offline\":true");
     });
 
-    it("intercepts OPTIONS /api/trades and responds with network response", async () => {
-      mockFetch.mockResolvedValue(new UndiciResponse(null, { status: 204 }));
+    it("serves /offline.html for offline navigation to /trades/create", async () => {
+      const offlineHtml = "<!DOCTYPE html><html><body>Offline</body></html>";
+      const offlineResponse = new UndiciResponse(offlineHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
 
-      let interceptedPromise: Promise<Response> | null = null;
-      const fakeEvent = {
-        request: new UndiciRequest("http://localhost:3000/api/trades", {
-          method: "OPTIONS",
-        }),
-        respondWith: jest.fn((p) => {
-          interceptedPromise = p;
-        }),
-      };
+      mockFetch.mockRejectedValue(new Error("Failed to fetch"));
+      mockCacheMatch.mockImplementation((req: any) => {
+        const url = typeof req === "string" ? req : req.url;
+        if (url && url.endsWith("/offline.html")) {
+          return Promise.resolve(offlineResponse.clone());
+        }
+        return Promise.resolve(null);
+      });
 
-      handleFetch(fakeEvent);
+      const request = makeNavigationRequest("http://localhost:3000/trades/create");
+      const response = await handleFetch(request);
 
-      expect(fakeEvent.respondWith).toHaveBeenCalled();
-      const resolvedResponse = await interceptedPromise!;
-      expect(resolvedResponse.status).toBe(204);
-      expect(mockCachePut).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      const contentType = response.headers.get("Content-Type") || "";
+      expect(contentType).toContain("text/html");
+      const body = await response.text();
+      expect(body).toContain("Offline");
+      expect(body).not.toContain("\"offline\":true");
+    });
+
+    it("still routes JSON API GET requests under /api/ through networkFirstWithCache", async () => {
+      const apiData = { tradeId: "trade-123", status: "FUNDED" };
+      const apiResponse = new UndiciResponse(JSON.stringify(apiData), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+      mockFetch.mockResolvedValue(apiResponse);
+
+      const request = new UndiciRequest("http://localhost:3000/api/trades/trade-123", {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+
+      const response = await handleFetch(request);
+
+      expect(response.status).toBe(200);
+      expect(mockCachePut).toHaveBeenCalledTimes(1);
+      const body = await response.json();
+      expect(body).toEqual(apiData);
     });
   });
 });

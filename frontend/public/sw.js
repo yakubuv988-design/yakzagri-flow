@@ -81,6 +81,14 @@ function isNavigationRequest(request) {
   return typeof accept === "string" && accept.includes("text/html");
 }
 
+function isJsonApiRequest(request, url) {
+  if (url.pathname.startsWith("/api/")) return true;
+  const accept = request.headers && typeof request.headers.get === "function"
+    ? request.headers.get("accept")
+    : null;
+  return typeof accept === "string" && accept.includes("application/json");
+}
+
 function handleFetch(event) {
   const { request } = event;
 
@@ -95,15 +103,25 @@ function handleFetch(event) {
 
   const url = new URL(request.url);
 
+  // Document navigation requests: network-first, falling back to the cached
+  // offline shell when the network is unavailable and the route is uncached.
+  // Must run before the API/trades data matcher so HTML navigations to
+  // /trades/* are never served raw JSON 503 responses.
+  if (request.method === "GET" && isNavigationRequest(request)) {
+    event.respondWith(networkFirstNavigation(request));
+    return;
+  }
+
   // Commodity metadata rarely changes: serve the cached copy at once and refresh it in the background (#427).
   if (url.pathname.startsWith("/api/v1/commodities")) {
     event.respondWith(staleWhileRevalidate(request));
     return;
   }
 
-  // App data routes (API & trades): network-first with cache fallback for GET,
-  // while non-GET mutations (POST, OPTIONS, etc.) bypass caching and succeed online.
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/trades/")) {
+  // App data routes (API & explicit JSON requests): network-first with cache
+  // fallback for GET, while non-GET mutations (POST, OPTIONS, etc.) bypass
+  // caching and succeed online.
+  if (isJsonApiRequest(request, url)) {
     event.respondWith(networkFirstWithCache(request));
     return;
   }
@@ -118,13 +136,6 @@ function handleFetch(event) {
       event.respondWith(staleWhileRevalidate(request));
       return;
     }
-  }
-
-  // Document navigation requests: network-first, falling back to the cached
-  // offline shell when the network is unavailable and the route is uncached.
-  if (request.method === "GET" && isNavigationRequest(request)) {
-    event.respondWith(networkFirstNavigation(request));
-    return;
   }
 
   event.respondWith(networkFirstWithCache(request));
@@ -252,6 +263,7 @@ if (typeof module !== "undefined" && module.exports) {
     networkFirstWithCache,
     networkFirstNavigation,
     isNavigationRequest,
+    isJsonApiRequest,
     cacheFirst,
     staleWhileRevalidate,
     networkOnly,
@@ -259,6 +271,7 @@ if (typeof module !== "undefined" && module.exports) {
     CACHE_VERSION,
     CACHE_NAME,
     API_CACHE_NAME,
+    API_CACHE_TTL_MS,
     OFFLINE_URL,
   };
 }

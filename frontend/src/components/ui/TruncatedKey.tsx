@@ -10,21 +10,38 @@ export function truncateKey(key: string, prefix = 4, suffix = 4): string {
 /** Truncated Stellar public key (GABC...WXYZ) with copy button and full-address tooltip. */
 export function TruncatedKey({ value, className = "" }: { value: string; className?: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
 
   const copy = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    setCopyError(false);
     try {
-      await navigator.clipboard.writeText(value);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = value;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(textarea);
+        if (!ok) throw new Error("copy failed");
+      }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopied(false);
+      setCopyError(true);
+      setTimeout(() => setCopyError(false), 2000);
     }
   };
 
   return (
-    <span className={`inline-flex items-center gap-1 font-mono ${className}`}>
+    <span className={`stellar-address inline-flex items-center gap-1 font-mono ${className}`}>
       <span title={value} aria-label={value} tabIndex={0}>
         {truncateKey(value)}
       </span>
@@ -37,6 +54,9 @@ export function TruncatedKey({ value, className = "" }: { value: string; classNa
       >
         {copied ? "✓" : "⧉"}
       </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? "Copied to clipboard" : copyError ? "Failed to copy to clipboard" : ""}
+      </span>
     </span>
   );
 }
