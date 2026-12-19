@@ -1,11 +1,53 @@
 import { apiConfig } from "../api";
 import { trackFailure } from "@/lib/analytics";
+import { Networks } from "@stellar/stellar-sdk";
 
-/** Public Horizon fee endpoints, keyed by the network this app runs on (#413). */
-const HORIZON_FEE_STATS_URL = {
-  public: "https://horizon.stellar.org/fee_stats",
-  testnet: "https://horizon-testnet.stellar.org/fee_stats",
-} as const;
+export type StellarNetworkName = "mainnet" | "testnet" | "futurenet";
+
+export interface ResolvedStellarNetwork {
+  network: StellarNetworkName;
+  horizonUrl: string;
+  passphrase: string;
+  explorerBaseUrl: string;
+}
+
+const STELLAR_NETWORK_CONFIG: Record<StellarNetworkName, Omit<ResolvedStellarNetwork, "network">> = {
+  mainnet: {
+    horizonUrl: "https://horizon.stellar.org",
+    passphrase: Networks.PUBLIC,
+    explorerBaseUrl: "https://stellar.expert/explorer/public",
+  },
+  testnet: {
+    horizonUrl: "https://horizon-testnet.stellar.org",
+    passphrase: Networks.TESTNET,
+    explorerBaseUrl: "https://stellar.expert/explorer/testnet",
+  },
+  futurenet: {
+    horizonUrl: "https://horizon-futurenet.stellar.org",
+    passphrase: Networks.FUTURENET,
+    explorerBaseUrl: "https://stellar.expert/explorer/futurenet",
+  },
+};
+
+/**
+ * Resolve the Stellar network this app runs on from NEXT_PUBLIC_STELLAR_NETWORK.
+ * Legacy "public" values are normalized to "mainnet". Unknown/unset values fall
+ * back to "testnet".
+ */
+export function resolveStellarNetwork(
+  rawNetwork: string | undefined = process.env.NEXT_PUBLIC_STELLAR_NETWORK,
+): ResolvedStellarNetwork {
+  const normalized = (rawNetwork ?? "").trim().toLowerCase();
+  let network: StellarNetworkName;
+  if (normalized === "mainnet" || normalized === "public") {
+    network = "mainnet";
+  } else if (normalized === "futurenet") {
+    network = "futurenet";
+  } else {
+    network = "testnet";
+  }
+  return { network, ...STELLAR_NETWORK_CONFIG[network] };
+}
 
 export interface FeeEstimate {
   /** Most common inclusion fee charged recently, in stroops. */
@@ -16,9 +58,7 @@ export interface FeeEstimate {
 
 /** Fetch recent fee recommendations from Horizon /fee_stats (#413). */
 export async function fetchFeeEstimate(): Promise<FeeEstimate> {
-  const url = process.env.NEXT_PUBLIC_STELLAR_NETWORK === "public"
-    ? HORIZON_FEE_STATS_URL.public
-    : HORIZON_FEE_STATS_URL.testnet;
+  const url = `${resolveStellarNetwork().horizonUrl}/fee_stats`;
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Fee stats request failed (${response.status})`);

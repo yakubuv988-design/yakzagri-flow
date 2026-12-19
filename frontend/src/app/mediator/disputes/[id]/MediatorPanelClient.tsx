@@ -8,7 +8,6 @@ import {
   Address,
   BASE_FEE,
   Contract,
-  Networks,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -29,6 +28,7 @@ import {
 import { api, ApiError, type EvidenceRecord } from "@/lib/api";
 import { IPFS_GATEWAYS, buildIpfsGatewayUrl } from "@/lib/links";
 import { trackFailure } from "@/lib/analytics";
+import { resolveStellarNetwork } from "@/lib/stellar/broadcast";
 
 type Props = { disputeId: string };
 
@@ -47,7 +47,6 @@ const TOKEN_STORAGE_KEY = "amana_jwt";
 
 const MIN_JUSTIFICATION_LENGTH = 30;
 
-const DEFAULT_NETWORK_PASSPHRASE = Networks.TESTNET;
 const isDev = process.env.NEXT_PUBLIC_APP_ENV === "development";
 
 type ResolutionSplit = {
@@ -178,8 +177,9 @@ export default function MediatorPanelClient({ disputeId }: Props) {
     }
   }, [address, isMediator, router]);
   const canResolve = isMediator && !isSubmittingTx;
+  const stellarNetwork = resolveStellarNetwork();
   const explorerNetwork =
-    process.env.NEXT_PUBLIC_STELLAR_NETWORK === "public" ? "public" : "testnet";
+    stellarNetwork.network === "mainnet" ? "public" : "testnet";
 
   const pinataUrl = resolvedCid
     ? buildIpfsGatewayUrl(resolvedCid, activeGatewayIndex)
@@ -406,10 +406,7 @@ export default function MediatorPanelClient({ disputeId }: Props) {
     setTxStatus("Preparing Soroban transaction...");
 
     try {
-      const networkPassphrase =
-        process.env.NEXT_PUBLIC_STELLAR_NETWORK === "public"
-          ? Networks.PUBLIC
-          : DEFAULT_NETWORK_PASSPHRASE;
+      const networkPassphrase = resolveStellarNetwork().passphrase;
 
       const rpcServer = new rpc.Server(rpcUrl);
       const source = await rpcServer.getAccount(address);
