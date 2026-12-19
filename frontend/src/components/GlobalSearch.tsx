@@ -326,11 +326,9 @@ export function GlobalSearch({ onClose }: GlobalSearchProps) {
     const root = dialogRef.current;
     if (!root) return;
 
-    const target = nextTrapTarget(
-      root,
-      document.activeElement as HTMLElement | null,
-      e.shiftKey ? "backward" : "forward",
-    );
+    const active =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const target = nextTrapTarget(root, active, e.shiftKey ? "backward" : "forward");
     if (target) {
       e.preventDefault();
       target.focus();

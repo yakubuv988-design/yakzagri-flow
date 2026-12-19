@@ -325,6 +325,104 @@ describe("GlobalSearch — focus management", () => {
     expect(allFilter).toHaveFocus();
   });
 
+  it("wraps focus from the last control back to the first on Tab", async () => {
+    const user = userEvent.setup();
+    render(<GlobalSearch />);
+    pressMetaK();
+
+    const dialog = screen.getByRole("dialog");
+    const combobox = screen.getByRole("combobox");
+    await waitFor(() => expect(combobox).toHaveFocus());
+
+    // Walk forward until focus wraps back to the search input.
+    const seen: HTMLElement[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      await user.tab();
+      const active = document.activeElement as HTMLElement | null;
+      expect(active).not.toBeNull();
+      expect(dialog.contains(active)).toBe(true);
+      if (active === combobox) break;
+      seen.push(active as HTMLElement);
+    }
+
+    // Focus must have visited the close button and scope pills before wrapping.
+    expect(seen).toContain(screen.getByRole("button", { name: /close search/i }));
+    expect(seen).toContain(screen.getByRole("button", { name: /^all$/i }));
+    expect(seen).toContain(screen.getByRole("button", { name: /^trades$/i }));
+    expect(combobox).toHaveFocus();
+  });
+
+  it("wraps focus from the first control to the last on Shift+Tab", async () => {
+    const user = userEvent.setup();
+    render(<GlobalSearch />);
+    pressMetaK();
+
+    const dialog = screen.getByRole("dialog");
+    const combobox = screen.getByRole("combobox");
+    await waitFor(() => expect(combobox).toHaveFocus());
+
+    await user.tab({ shift: true });
+
+    const active = document.activeElement as HTMLElement | null;
+    expect(active).not.toBeNull();
+    expect(active).not.toBe(combobox);
+    expect(dialog.contains(active)).toBe(true);
+    // Shift+Tab from the first control lands on the last focusable control.
+    expect(active).toBe(screen.getByRole("button", { name: /^disputes$/i }));
+  });
+
+  it("keeps focus inside the dialog across repeated Tab and Shift+Tab presses", async () => {
+    const user = userEvent.setup();
+    render(<GlobalSearch />);
+    pressMetaK();
+
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveFocus());
+
+    for (let i = 0; i < 12; i += 1) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    for (let i = 0; i < 12; i += 1) {
+      await user.tab({ shift: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+  });
+
+  it("includes recent searches in the Tab order when present", async () => {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(["maize"]));
+    const user = userEvent.setup();
+    render(<GlobalSearch />);
+    pressMetaK();
+
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveFocus());
+
+    const visited: HTMLElement[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      await user.tab();
+      const active = document.activeElement as HTMLElement | null;
+      expect(active).not.toBeNull();
+      expect(dialog.contains(active)).toBe(true);
+      visited.push(active as HTMLElement);
+      if (active === screen.getByRole("combobox")) break;
+    }
+
+    // The recent search entry should be reachable via Tab.
+    expect(visited.some((el) => el.textContent?.includes("maize"))).toBe(true);
+  });
+
+  it("does not throw when Tab is pressed inside the dialog", async () => {
+    const user = userEvent.setup();
+    render(<GlobalSearch />);
+    pressMetaK();
+
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveFocus());
+
+    await expect(user.tab()).resolves.toBeUndefined();
+    await expect(user.tab({ shift: true })).resolves.toBeUndefined();
+  });
+
   it("closes on backdrop click and restores focus to the trigger", async () => {
     const user = userEvent.setup();
     render(<GlobalSearch />);
