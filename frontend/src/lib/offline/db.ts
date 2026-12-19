@@ -1,9 +1,17 @@
 // Minimal IndexedDB helper for the offline mutation queue.
 // Kept dependency-free so it can be used from the service worker and the app.
 
-export const DB_NAME = 'handsoff-offline';
-export const DB_VERSION = 1;
+export const DB_NAME = 'amana-offline';
+export const DB_VERSION = 2;
 export const QUEUE_STORE = 'mutation-queue';
+
+// Legacy database identifiers that may exist from earlier versions and must be
+// cleaned up so stale, incompatible schemas cannot block initialization.
+const LEGACY_DB_NAMES = ['handsoff-offline'];
+
+// Legacy object store names that were created with an incompatible schema
+// (e.g. string keyPath 'id' instead of autoIncrement numeric ids).
+const LEGACY_STORE_NAMES = ['mutations'];
 
 export interface QueuedMutation {
   id?: number;
@@ -25,6 +33,26 @@ function isIndexedDbAvailable(): boolean {
   return typeof indexedDB !== 'undefined';
 }
 
+function deleteLegacyDatabases(): Promise<void> {
+  if (!isIndexedDbAvailable()) {
+    return Promise.resolve();
+  }
+  const deletions = LEGACY_DB_NAMES.map(
+    (name) =>
+      new Promise<void>((resolve) => {
+        try {
+          const request = indexedDB.deleteDatabase(name);
+          request.onsuccess = () => resolve();
+          request.onerror = () => resolve();
+          request.onblocked = () => resolve();
+        } catch {
+          resolve();
+        }
+      }),
+  );
+  return Promise.all(deletions).then(() => undefined);
+}
+
 export function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (!isIndexedDbAvailable()) {
@@ -34,23 +62,57 @@ export function openDb(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
+      // Remove any legacy incompatible stores before creating the canonical one.
+      for (const legacyName of LEGACY_STORE_NAMES) {
+        if (db.objectStoreNames.contains(legacyName)) {
+          db.deleteObjectStore(legacyName);
+        }
+      }
+      let store: IDBObjectStore;
       if (!db.objectStoreNames.contains(QUEUE_STORE)) {
-        const store = db.createObjectStore(QUEUE_STORE, {
+        store = db.createObjectStore(QUEUE_STORE, {
           keyPath: 'id',
           autoIncrement: true,
         });
+      } else {
+        const tx = request.transaction;
+        store = tx
+          ? tx.objectStore(QUEUE_STORE)
+          : (db.transaction(QUEUE_STORE, 'versionchange').objectStore(QUEUE_STORE));
+      }
+      if (!store.indexNames.contains('nextAttemptAt')) {
         store.createIndex('nextAttemptAt', 'nextAttemptAt', { unique: false });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      // Ensure the canonical store exists even if the DB was created by an
+      // older/foreign schema that never ran our upgrade handler.
+      if (!db.objectStoreNames.contains(QUEUE_STORE)) {
+        db.close();
+        reject(new Error(`Object store "${QUEUE_STORE}" is missing from "${DB_NAME}"`));
+        return;
+      }
+      resolve(db);
+    };
     request.onerror = () => reject(request.error);
   });
+}
+
+/**
+ * Opens the canonical database after cleaning up any legacy databases.
+ * All queue helpers go through this so a stale schema can never cause a
+ * NotFoundError.
+ */
+async function openDbReady(): Promise<IDBDatabase> {
+  await deleteLegacyDatabases();
+  return openDb();
 }
 
 export async function enqueueMutation(
   mutation: Omit<QueuedMutation, 'id' | 'createdAt' | 'attempts' | 'nextAttemptAt'>,
 ): Promise<number> {
-  const db = await openDb();
+  const db = await openDbReady();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, 'readwrite');
     const store = tx.objectStore(QUEUE_STORE);
@@ -69,7 +131,7 @@ export async function enqueueMutation(
 }
 
 export async function getAllMutations(): Promise<QueuedMutation[]> {
-  const db = await openDb();
+  const db = await openDbReady();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, 'readonly');
     const store = tx.objectStore(QUEUE_STORE);
@@ -81,7 +143,7 @@ export async function getAllMutations(): Promise<QueuedMutation[]> {
 }
 
 export async function clearQueue(): Promise<void> {
-  const db = await openDb();
+  const db = await openDbReady();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, 'readwrite');
     const store = tx.objectStore(QUEUE_STORE);
@@ -97,7 +159,7 @@ export async function clearQueue(): Promise<void> {
  * short, human-readable payload summary. Used by the dev-test fixtures view.
  */
 export async function listQueueEntries(): Promise<QueueEntrySummary[]> {
-  const db = await openDb();
+  const db = await openDbReady();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, 'readonly');
     const store = tx.objectStore(QUEUE_STORE);
