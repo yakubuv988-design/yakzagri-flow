@@ -41,6 +41,14 @@ const config: Config = {
         "status-locked": "var(--status-locked)",
         "status-draft": "var(--status-draft)",
 
+        // Subtle status chip tokens (low-emphasis fills/borders)
+        "status-success-subtle": "var(--status-success-subtle)",
+        "status-warning-subtle": "var(--status-warning-subtle)",
+        "status-danger-subtle": "var(--status-danger-subtle)",
+        "status-info-subtle": "var(--status-info-subtle)",
+        "status-locked-subtle": "var(--status-locked-subtle)",
+        "status-draft-subtle": "var(--status-draft-subtle)",
+
         // Canonical surface/elevated/card tokens. One name per token:
         // bg-surface-* for the elevation scale, bg-card for the card fill.
         card: "var(--surface-1)",

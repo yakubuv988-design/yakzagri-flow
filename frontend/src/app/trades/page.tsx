@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Button } from "@/components/ui/Button";
 import { NavButton } from "@/components/ui/Navigation";
 import { TradeStatusBadge } from "@/components/trade/TradeStatusBadge";
-import { downloadTradesExport } from "@/lib/exportTrades";
+import { exportTrades } from "@/lib/exportTrades";
 
 type TradeStatus = "all" | "active" | "pending" | "completed" | "disputed";
 type TradeRole = "all" | "buyer" | "seller" | "mediator";
@@ -222,20 +222,21 @@ export default function TradesPage() {
   }
 
   function handleExport(format: "csv" | "json") {
-    const rows = filteredTrades.map((trade) => {
-      const isBuyer = trade.buyerAddress.toLowerCase() === address?.toLowerCase();
-      return {
-        tradeId: trade.tradeId,
-        role: isBuyer ? "buyer" : isMediator(trade, address) ? "mediator" : "seller",
-        counterparty: isBuyer ? trade.sellerAddress : trade.buyerAddress,
-        amountCngn: trade.amountCngn,
-        status: trade.status,
-        createdAt: trade.createdAt,
-      };
-    });
+    if (filteredTrades.length === 0) {
+      addToast({
+        type: "warning",
+        title: "Nothing to export",
+        message: "No trades match the current filters.",
+      });
+      return;
+    }
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    downloadTradesExport(rows, format, `trades-${timestamp}`);
+    exportTrades(filteredTrades, format, { baseName: "trades" });
+    addToast({
+      type: "success",
+      title: "Export ready",
+      message: `Exported ${filteredTrades.length} trade${filteredTrades.length === 1 ? "" : "s"} as ${format.toUpperCase()}.`,
+    });
   }
 
   function formatDate(dateString: string) {

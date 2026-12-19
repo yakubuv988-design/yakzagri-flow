@@ -211,16 +211,32 @@
           "value": "#059669",
           "type": "color"
         },
+        "status-success-subtle": {
+          "value": "rgba(5, 150, 105, 0.15)",
+          "type": "color"
+        },
         "status-warning": {
           "value": "#D97706",
+          "type": "color"
+        },
+        "status-warning-subtle": {
+          "value": "rgba(217, 119, 6, 0.15)",
           "type": "color"
         },
         "status-danger": {
           "value": "#DC2626",
           "type": "color"
         },
+        "status-danger-subtle": {
+          "value": "rgba(220, 38, 38, 0.15)",
+          "type": "color"
+        },
         "status-info": {
           "value": "#2563EB",
+          "type": "color"
+        },
+        "status-info-subtle": {
+          "value": "rgba(37, 99, 235, 0.15)",
           "type": "color"
         },
         "status-locked": {
@@ -361,16 +377,32 @@
           "value": "#34D399",
           "type": "color"
         },
+        "status-success-subtle": {
+          "value": "rgba(52, 211, 153, 0.15)",
+          "type": "color"
+        },
         "status-warning": {
           "value": "#F59E0B",
+          "type": "color"
+        },
+        "status-warning-subtle": {
+          "value": "rgba(245, 158, 11, 0.15)",
           "type": "color"
         },
         "status-danger": {
           "value": "#EF4444",
           "type": "color"
         },
+        "status-danger-subtle": {
+          "value": "rgba(239, 68, 68, 0.15)",
+          "type": "color"
+        },
         "status-info": {
           "value": "#3B82F6",
+          "type": "color"
+        },
+        "status-info-subtle": {
+          "value": "rgba(59, 130, 246, 0.15)",
           "type": "color"
         },
         "status-locked": {

@@ -7,8 +7,9 @@ import Link from "next/link";
 import { useAuth } from "@/hooks/useAuth";
 import { useAdmin } from "@/hooks/useAdmin";
 import { api, ApiError, type AdminStreamSummary } from "@/lib/api";
-import { Breadcrumbs } from "@/components/ui";
+import { Breadcrumbs, ErrorState } from "@/components/ui";
 import { TruncatedKey } from "@/components/ui/TruncatedKey";
+import { StreamSolvencyForm } from "@/components/streams/StreamSolvencyForm";
 import { STREAM_STATUS_TOKENS } from "@/lib/streams/statusTokens";
 
 export default function StreamsPage() {
@@ -119,6 +120,12 @@ export default function StreamsPage() {
           </div>
         </div>
           </>
+        ) : error ? (
+          <ErrorState
+            title={translateCopy("ui.unable_to_load_streams")}
+            message={error}
+            onRetry={() => void fetchStreams()}
+          />
         ) : (
           <>
             <div className="overflow-hidden rounded-lg border border-border-default bg-card">
@@ -145,7 +152,7 @@ export default function StreamsPage() {
                         <span className="block h-full bg-status-success" style={{ width: `${progress}%` }} />
                       </span>
                     </span>
-                    <span className={`rounded-full border px-2.5 py-1 text-xs ${STREAM_STATUS_TOKENS[stream.status]}`}>
+                    <span className={`rounded-full border px-2.5 py-1 text-xs ${STREAM_STATUS_TOKENS[stream.status] ?? "border-border-default bg-bg-elevated text-text-secondary"}`}>
                       {stream.status}
                     </span>
                   </Link>
