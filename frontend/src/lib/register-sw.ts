@@ -7,16 +7,24 @@ const SYNC_TAG = "sync-trade-queue";
  * legacy cache buckets from older deployments are purged on upgrade.
  */
 export const SW_CACHE_VERSION = "v1";
-export const SW_CACHE_PREFIX = "amana";
-export const SW_CACHE_TAG = `${SW_CACHE_PREFIX}-${SW_CACHE_VERSION}`;
+export const SW_CACHE_PREFIX = "amana-cache-";
+export const SW_API_CACHE_PREFIX = "amana-api-cache-";
+export const SW_CACHE_TAG = `${SW_CACHE_PREFIX}${SW_CACHE_VERSION}`;
+export const SW_API_CACHE_TAG = `${SW_API_CACHE_PREFIX}${SW_CACHE_VERSION}`;
+export const SW_LEGACY_CACHE_PREFIX = "amana-";
+export const SW_ACTIVE_CACHES: readonly string[] = [
+  SW_CACHE_TAG,
+  SW_API_CACHE_TAG,
+];
 
 /**
- * Purge every Cache Storage bucket that does not belong to the current
- * version tag. This prevents stale HTML from an older deployment being
- * served alongside freshly deployed JS chunks.
+ * Purge legacy Cache Storage buckets from older deployments. Only buckets
+ * matching the `amana-` prefix that are not in the active allowlist are
+ * removed, so unrelated origin caches are preserved and active service
+ * worker caches are never deleted.
  */
 export async function purgeLegacyCaches(
-  currentTag: string = SW_CACHE_TAG,
+  activeCaches: readonly string[] = SW_ACTIVE_CACHES,
 ): Promise<string[]> {
   if (typeof window === "undefined") return [];
   if (!("caches" in window)) return [];
@@ -26,7 +34,8 @@ export async function purgeLegacyCaches(
     const keys = await caches.keys();
     await Promise.all(
       keys.map(async (key) => {
-        if (key === currentTag) return;
+        if (!key.startsWith(SW_LEGACY_CACHE_PREFIX)) return;
+        if (activeCaches.includes(key)) return;
         const deleted = await caches.delete(key);
         if (deleted) purged.push(key);
       }),
@@ -65,8 +74,8 @@ export function registerServiceWorker(onUpdateAvailable?: (waiting: ServiceWorke
       .then((registration) => {
         console.log("[SW] Service worker registered");
 
-        // Clean legacy cache buckets from previous deployments on upgrade.
-        void purgeLegacyCaches();
+        // Legacy cache buckets are purged by the service worker's `activate`
+        // handler so page loads never delete active caches.
 
         if (registration.waiting) {
           notifyWaiting(registration.waiting);

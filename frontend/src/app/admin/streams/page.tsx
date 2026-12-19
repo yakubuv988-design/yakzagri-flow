@@ -2,7 +2,7 @@
 import { t as translateCopy } from "@/lib/i18n";
 
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { TruncatedKey } from "@/components/ui/TruncatedKey";
 import { filterStreams, STREAM_FILTER_STATUSES, type StreamFilterStatus } from "@/lib/api/adminStreamFilters";
@@ -17,10 +17,6 @@ import { SkeletonList } from "@/components/ui/SkeletonList";
 import { Button } from "@/components/ui/Button";
 import { StreamClawbackForm } from "@/components/admin/StreamClawbackForm";
 import { VirtualizedList } from "@/components/ui/VirtualizedList";
-import { computeStreamHealth } from "@/lib/api/adminStreams";
-
-const PAGE_SIZE = 20;
-const STREAM_ROW_HEIGHT = 200;
 import { STREAM_HEALTH_TOKENS, STREAM_STATUS_TOKENS } from "@/lib/streams/statusTokens";
 import {
   computeStreamHealth,
@@ -38,6 +34,26 @@ const HEALTH_BADGE_LABELS: Record<StreamHealthStatus, string> = {
 };
 
 export default function AdminStreamsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div
+          className="px-6 py-8 max-w-6xl mx-auto"
+          data-testid="admin-streams-page"
+          role="status"
+          aria-busy="true"
+          aria-label="Loading stream administration table"
+        >
+          <SkeletonList rows={PAGE_SIZE} />
+        </div>
+      }
+    >
+      <AdminStreamsPageContent />
+    </Suspense>
+  );
+}
+
+function AdminStreamsPageContent() {
   const { token, isAuthenticated } = useAuth();
   const isAdmin = useIsAdmin();
 
@@ -219,7 +235,6 @@ export default function AdminStreamsPage() {
           renderItem={(stream) => {
             const isActionable = BigInt(stream.unclaimed || "0") > BigInt(0);
             const isOpen = activeStreamId === stream.streamId;
-            const health = computeStreamHealth(stream);
             const health = computeStreamHealth({
               totalVested: stream.claimed,
               unclaimed: stream.unclaimed,

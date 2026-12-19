@@ -13,6 +13,7 @@ const {
   networkFirstWithCache,
   handleFetch,
   API_CACHE_NAME,
+  CACHE_NAME,
 } = require("../../public/sw.js");
 
 if (typeof (global as any).ReadableStream === "undefined") {
@@ -317,6 +318,77 @@ describe("Service Worker POST/OPTIONS regression tests (#7)", () => {
       const resolvedResponse = await interceptedPromise!;
       expect(resolvedResponse.status).toBe(204);
       expect(mockCachePut).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Cache bucket alignment & legacy cache purging (#537)", () => {
+    it("uses aligned cache bucket names in sw.js", () => {
+      expect(CACHE_NAME).toBe("amana-cache-v1");
+      expect(API_CACHE_NAME).toBe("amana-api-cache-v1");
+    });
+
+    it("purgeLegacyCaches deletes only amana- prefixed legacy buckets", async () => {
+      const existingKeys = [
+        "amana-cache-v1",
+        "amana-api-cache-v1",
+        "amana-cache-v0",
+        "amana-api-cache-v0",
+        "other-app-cache",
+      ];
+      const mockKeys = jest.fn().mockResolvedValue(existingKeys);
+      const mockDelete = jest.fn().mockResolvedValue(true);
+      (global as any).caches = {
+        open: mockCachesOpen,
+        match: mockCacheMatch,
+        keys: mockKeys,
+        delete: mockDelete,
+      };
+
+      const { purgeLegacyCaches } = require("../../public/sw.js");
+      await purgeLegacyCaches();
+
+      expect(mockKeys).toHaveBeenCalled();
+      const deleted = mockDelete.mock.calls.map((c: any[]) => c[0]);
+      expect(deleted).toEqual(
+        expect.arrayContaining(["amana-cache-v0", "amana-api-cache-v0"])
+      );
+      expect(deleted).not.toContain("amana-cache-v1");
+      expect(deleted).not.toContain("amana-api-cache-v1");
+      expect(deleted).not.toContain("other-app-cache");
+    });
+
+    it("register-sw purgeLegacyCaches preserves active caches and non-Amana caches", async () => {
+      const existingKeys = [
+        "amana-cache-v1",
+        "amana-api-cache-v1",
+        "amana-cache-v0",
+        "amana-api-cache-v0",
+        "other-app-cache",
+      ];
+      const mockKeys = jest.fn().mockResolvedValue(existingKeys);
+      const mockDelete = jest.fn().mockResolvedValue(true);
+      (global as any).caches = {
+        open: mockCachesOpen,
+        match: mockCacheMatch,
+        keys: mockKeys,
+        delete: mockDelete,
+      };
+
+      const registerSw = require("../lib/register-sw");
+      const purge =
+        registerSw.purgeLegacyCaches ||
+        registerSw.default?.purgeLegacyCaches ||
+        registerSw.__purgeLegacyCaches;
+      expect(typeof purge).toBe("function");
+      await purge();
+
+      const deleted = mockDelete.mock.calls.map((c: any[]) => c[0]);
+      expect(deleted).not.toContain("amana-cache-v1");
+      expect(deleted).not.toContain("amana-api-cache-v1");
+      expect(deleted).not.toContain("other-app-cache");
+      expect(deleted).toEqual(
+        expect.arrayContaining(["amana-cache-v0", "amana-api-cache-v0"])
+      );
     });
   });
 });
