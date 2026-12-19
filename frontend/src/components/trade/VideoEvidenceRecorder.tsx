@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import dynamic from 'next/dynamic';
+import { t } from '@/lib/i18n';
 
 const VideoRecorderCore = dynamic(
   () => import('./VideoRecorderCore').then((mod) => mod.VideoRecorderCore),
@@ -9,12 +10,14 @@ const VideoRecorderCore = dynamic(
     ssr: false,
     loading: () => (
       <div
-        className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50 p-8"
+        className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-default bg-surface-1 p-8"
         role="status"
         aria-live="polite"
       >
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
-        <p className="text-sm text-gray-500">Loading media module…</p>
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border-default border-t-gold" />
+        <p className="text-sm text-text-secondary">
+          {t('trade.videoEvidence.loading')}
+        </p>
       </div>
     ),
   }
@@ -33,16 +36,16 @@ export function VideoEvidenceRecorder({
 
   if (!isActive) {
     return (
-      <div className="flex flex-col items-center gap-3 rounded-lg border border-gray-200 p-6">
-        <p className="text-sm text-gray-600">
-          Record a short video to attach as dispute evidence.
+      <div className="flex flex-col items-center gap-3 rounded-lg border border-border-subtle p-6">
+        <p className="text-sm text-text-secondary">
+          {t('trade.videoEvidence.prompt')}
         </p>
         <button
           type="button"
           onClick={() => setIsActive(true)}
-          className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          className="rounded-md bg-gold px-4 py-2 text-sm font-medium text-white hover:bg-gold/90"
         >
-          Start recording
+          {t('trade.videoEvidence.startRecording')}
         </button>
       </div>
     );

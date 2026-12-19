@@ -90,6 +90,19 @@ export const STELLAR_ASSETS: Record<string, AssetInfo> = {
         },
       }
     : {}),
+  // cNGN (Nigerian Naira stablecoin) — issuer supplied via environment config
+  ...(typeof process !== "undefined" && process.env?.NEXT_PUBLIC_NGN_ISSUER?.trim()
+    ? {
+        cNGN: {
+          code: "cNGN",
+          issuer: process.env.NEXT_PUBLIC_NGN_ISSUER.trim(),
+          decimals: 7,
+          symbol: "cNGN",
+          name: "Compliant Nigerian Naira",
+          type: "credit_alphanum4" as const,
+        },
+      }
+    : {}),
 };
 
 /**
@@ -97,11 +110,32 @@ export const STELLAR_ASSETS: Record<string, AssetInfo> = {
  */
 export const DEFAULT_ASSET: AssetInfo = STELLAR_ASSETS.XLM;
 
-/** Horizon base URLs by network, for account lookups (#416). */
-const HORIZON_BASE_URLS = {
-  public: "https://horizon.stellar.org",
+/** Canonical Stellar network names supported by the application. */
+export type StellarNetwork = "mainnet" | "testnet" | "futurenet";
+
+/** Horizon base URLs by canonical network, for account lookups (#416). */
+const HORIZON_BASE_URLS: Record<StellarNetwork, string> = {
+  mainnet: "https://horizon.stellar.org",
   testnet: "https://horizon-testnet.stellar.org",
-} as const;
+  futurenet: "https://horizon-futurenet.stellar.org",
+};
+
+/**
+ * Resolve the configured Stellar network to its canonical name.
+ *
+ * Accepts the legacy `"public"` alias and normalizes it to `"mainnet"`.
+ * Unknown or unset values fall back to `"testnet"`.
+ */
+export function resolveStellarNetwork(
+  raw: string | undefined | null = typeof process !== "undefined"
+    ? process.env?.NEXT_PUBLIC_STELLAR_NETWORK
+    : undefined,
+): StellarNetwork {
+  const normalized = String(raw ?? "").trim().toLowerCase();
+  if (normalized === "mainnet" || normalized === "public") return "mainnet";
+  if (normalized === "futurenet") return "futurenet";
+  return "testnet";
+}
 
 /**
  * True when `accountId` has an established trustline for `asset`. Native XLM and
@@ -112,11 +146,14 @@ const HORIZON_BASE_URLS = {
 export async function hasTrustline(
   accountId: string,
   asset: AssetInfo,
-  network: keyof typeof HORIZON_BASE_URLS,
+  network: StellarNetwork | "public",
 ): Promise<boolean> {
   if (asset.type === "native" || !asset.issuer) return true;
 
-  const response = await fetch(`${HORIZON_BASE_URLS[network]}/accounts/${encodeURIComponent(accountId)}`);
+  const resolved = resolveStellarNetwork(network);
+  const response = await fetch(
+    `${HORIZON_BASE_URLS[resolved]}/accounts/${encodeURIComponent(accountId)}`,
+  );
   if (response.status === 404) return false;
   if (!response.ok) {
     throw new Error(`Trustline lookup failed (${response.status})`);
@@ -210,16 +247,21 @@ function groupBigIntString(value: bigint): string {
  */
 export function stroopsToAmount(stroops: string | bigint, decimals: number): string {
   const stroopsValue = typeof stroops === "string" ? BigInt(stroops) : stroops;
+  const negative = stroopsValue < 0n;
+  const abs = negative ? -stroopsValue : stroopsValue;
   const divisor = getAssetDivisor(decimals);
-  const whole = stroopsValue / divisor;
-  const frac = stroopsValue % divisor;
+  const whole = abs / divisor;
+  const frac = abs % divisor;
 
   // Format with proper decimal places, trimming trailing zeros
   const fracStr = frac.toString().padStart(decimals, "0").replace(/0+$/, "");
 
-  return fracStr.length > 0
-    ? `${groupBigIntString(whole)}.${fracStr}`
-    : groupBigIntString(whole);
+  const magnitude =
+    fracStr.length > 0
+      ? `${groupBigIntString(whole)}.${fracStr}`
+      : groupBigIntString(whole);
+
+  return negative && magnitude !== "0" ? `-${magnitude}` : magnitude;
 }
 
 /**
@@ -233,8 +275,36 @@ export function amountToStroops(amount: string, decimals: number): string {
   // Remove commas and whitespace
   const cleaned = amount.replace(/[,\s]/g, "");
 
+  // Normalize scientific notation (e.g. "1e-5", "1.5E+3") to plain decimal
+  let normalized = cleaned;
+  if (/^[+-]?\d+(\.\d+)?[eE][+-]?\d+$/.test(cleaned)) {
+    const match = /^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(cleaned);
+    if (!match) {
+      throw new SyntaxError(`Invalid amount: ${amount}`);
+    }
+    const [, sign, intPart, fracPart = "", expStr] = match;
+    const exp = parseInt(expStr, 10);
+    const digits = intPart + fracPart;
+    const pointPos = intPart.length + exp;
+    if (pointPos <= 0) {
+      normalized = `${sign}0.${"0".repeat(-pointPos)}${digits}`;
+    } else if (pointPos >= digits.length) {
+      normalized = `${sign}${digits}${"0".repeat(pointPos - digits.length)}`;
+    } else {
+      normalized = `${sign}${digits.slice(0, pointPos)}.${digits.slice(pointPos)}`;
+    }
+  }
+
+  // Validate strict decimal format before calling BigInt
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(normalized)) {
+    throw new SyntaxError(`Invalid amount: ${amount}`);
+  }
+
+  const negative = normalized.startsWith("-");
+  const unsigned = normalized.replace(/^[+-]/, "");
+
   // Split into whole and fractional parts
-  const parts = cleaned.split(".");
+  const parts = unsigned.split(".");
   const whole = parts[0] || "0";
   const frac = parts[1] || "";
 
@@ -242,10 +312,11 @@ export function amountToStroops(amount: string, decimals: number): string {
   const paddedFrac = frac.padEnd(decimals, "0").slice(0, decimals);
 
   // Combine and convert to stroops using pure BigInt arithmetic
-  const stroopsValue =
+  const magnitude =
     BigInt(whole) * getAssetDivisor(decimals) +
-    (decimals > 0 ? BigInt(paddedFrac) : 0n);
+    (decimals > 0 ? BigInt(paddedFrac || "0") : 0n);
 
+  const stroopsValue = negative ? -magnitude : magnitude;
   return stroopsValue.toString();
 }
 
@@ -349,12 +420,7 @@ export function getHorizonUrl(): string {
   const configured =
     (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_HORIZON_URL?.trim()) || "";
   if (configured) return configured.replace(/\/$/, "");
-  const network =
-    (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_STELLAR_NETWORK?.trim()) ||
-    "testnet";
-  return network === "mainnet" || network === "public"
-    ? "https://horizon.stellar.org"
-    : "https://horizon-testnet.stellar.org";
+  return HORIZON_BASE_URLS[resolveStellarNetwork()];
 }
 
 /** Apply slippage to the source amount (sendMax = source * (1 + pct/100)), 7dp, exact BigInt math. */
