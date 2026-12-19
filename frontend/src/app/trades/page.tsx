@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Button } from "@/components/ui/Button";
 import { NavButton } from "@/components/ui/Navigation";
 import { TradeStatusBadge } from "@/components/trade/TradeStatusBadge";
-import { downloadTradesExport } from "@/lib/exportTrades";
+import { downloadTradesExport, downloadFilteredTradesCsv } from "@/lib/exportTrades";
 
 type TradeStatus = "all" | "active" | "pending" | "completed" | "disputed";
 type TradeRole = "all" | "buyer" | "seller" | "mediator";
@@ -65,6 +65,15 @@ function isMediator(trade: TradeResponse, addr?: string | null) {
     trade.mediatorAddress?.toLowerCase() === a ||
     Boolean(trade.mediatorAllowlist?.some((m) => m.toLowerCase() === a))
   );
+}
+
+function getTradeCommodity(trade: TradeResponse): string {
+  const candidate =
+    (trade as unknown as { commodity?: string }).commodity ??
+    (trade as unknown as { asset?: string }).asset ??
+    (trade as unknown as { assetCode?: string }).assetCode ??
+    (trade as unknown as { assetName?: string }).assetName;
+  return typeof candidate === "string" ? candidate : "";
 }
 
 function matchesStatus(status: string, filter: TradeStatus) {
@@ -118,6 +127,9 @@ export default function TradesPage() {
   const [trades, setTrades] = useState<TradeResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exportFrom, setExportFrom] = useState("");
+  const [exportTo, setExportTo] = useState("");
+  const [exportCommodity, setExportCommodity] = useState("all");
 
   // Keep local filter state in sync with the URL so browser back/forward
   // navigation restores previous filter states.
@@ -200,6 +212,29 @@ export default function TradesPage() {
     });
   }, [trades, address, activeFilter, activeRole]);
 
+  const commodityOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const trade of filteredTrades) {
+      const commodity = getTradeCommodity(trade);
+      if (commodity) set.add(commodity);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [filteredTrades]);
+
+  const exportTrades = useMemo(() => {
+    const fromTime = exportFrom ? new Date(`${exportFrom}T00:00:00`).getTime() : null;
+    const toTime = exportTo ? new Date(`${exportTo}T23:59:59.999`).getTime() : null;
+    return filteredTrades.filter((trade) => {
+      if (exportCommodity !== "all" && getTradeCommodity(trade) !== exportCommodity) return false;
+      const createdTime = new Date(trade.createdAt).getTime();
+      if (Number.isFinite(createdTime)) {
+        if (fromTime !== null && Number.isFinite(fromTime) && createdTime < fromTime) return false;
+        if (toTime !== null && Number.isFinite(toTime) && createdTime > toTime) return false;
+      }
+      return true;
+    });
+  }, [filteredTrades, exportFrom, exportTo, exportCommodity]);
+
   const totalPages = Math.max(1, Math.ceil(filteredTrades.length / PAGE_SIZE));
   const pagedTrades = filteredTrades.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
@@ -222,6 +257,32 @@ export default function TradesPage() {
   }
 
   function handleExport(format: "csv" | "json") {
+    if (exportTrades.length === 0) {
+      addToast({ type: "info", title: "No trades to export", message: "Adjust your filters to include at least one trade." });
+      return;
+    }
+
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+
+    if (format === "csv") {
+      downloadFilteredTradesCsv(
+        exportTrades.map((trade) => {
+          const isBuyer = trade.buyerAddress.toLowerCase() === address?.toLowerCase();
+          return {
+            tradeId: trade.tradeId,
+            date: trade.createdAt,
+            counterparty: isBuyer ? trade.sellerAddress : trade.buyerAddress,
+            commodity: getTradeCommodity(trade),
+            volume: trade.volume ?? trade.amountCngn,
+            escrowAmount: trade.amountCngn,
+            status: trade.status,
+          };
+        }),
+        `trades-${timestamp}`,
+      );
+      return;
+    }
+
     const rows = filteredTrades.map((trade) => {
       const isBuyer = trade.buyerAddress.toLowerCase() === address?.toLowerCase();
       return {
@@ -234,7 +295,6 @@ export default function TradesPage() {
       };
     });
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
     downloadTradesExport(rows, format, `trades-${timestamp}`);
   }
 
@@ -286,10 +346,49 @@ export default function TradesPage() {
             {translateCopy("ui.info_4b631f6")}
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-2 mr-2">
+          <label className="flex items-center gap-1 text-xs text-text-muted">
+            <span>From</span>
+            <input
+              type="date"
+              aria-label="Export from date"
+              value={exportFrom}
+              onChange={(e) => setExportFrom(e.target.value)}
+              className="px-2 py-1 rounded-md border border-border-default bg-surface-0 text-text-secondary text-xs"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-xs text-text-muted">
+            <span>To</span>
+            <input
+              type="date"
+              aria-label="Export to date"
+              value={exportTo}
+              onChange={(e) => setExportTo(e.target.value)}
+              className="px-2 py-1 rounded-md border border-border-default bg-surface-0 text-text-secondary text-xs"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-xs text-text-muted">
+            <span>Commodity</span>
+            <select
+              aria-label="Export commodity"
+              value={exportCommodity}
+              onChange={(e) => setExportCommodity(e.target.value)}
+              className="px-2 py-1 rounded-md border border-border-default bg-surface-0 text-text-secondary text-xs"
+            >
+              <option value="all">All</option>
+              {commodityOptions.map((commodity) => (
+                <option key={commodity} value={commodity}>
+                  {commodity}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <button
           type="button"
           onClick={() => handleExport("csv")}
-          className="px-3 py-1.5 rounded-md border border-border-default text-text-secondary text-xs font-medium hover:border-border-hover transition-colors"
+          disabled={exportTrades.length === 0}
+          className="px-3 py-1.5 rounded-md border border-border-default text-text-secondary text-xs font-medium hover:border-border-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Export CSV
         </button>

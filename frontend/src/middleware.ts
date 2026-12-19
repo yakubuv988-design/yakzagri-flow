@@ -86,20 +86,22 @@ export function buildCsp(nonce: string): string {
     "script-src": ["'self'", `'nonce-${nonce}'`, "'strict-dynamic'", "https:"],
     "style-src": ["'self'", `'nonce-${nonce}'`, "'unsafe-inline'"],
     "img-src": ["'self'", "data:", "blob:", "https:"],
-    "media-src": ["'self'", "blob:"],
+    "media-src": ["'self'", "blob:", ...IPFS_MEDIA_ORIGINS],
     "font-src": ["'self'", "data:"],
     "connect-src": buildConnectSrc(),
     "frame-src": buildFrameSrc(),
-    "object-src": "'none'",
-    "base-uri": ["'self'", `'nonce-${nonce}'`],
-    "form-action": "'self'",
-    "frame-ancestors": "'none'",
-    "upgrade-insecure-requests": "",
-    "report-uri": "/api/csp-report",
+    "object-src": ["'none'"],
+    "base-uri": ["'self'"],
+    "form-action": ["'self'"],
+    "frame-ancestors": ["'none'"],
+    "upgrade-insecure-requests": [],
+    "report-uri": ["/api/csp-report"],
   };
 
   return Object.entries(directives)
-    .map(([name, values]) => (values.length ? `${name} ${values}` : name))
+    .map(([name, values]) =>
+      values.length ? `${name} ${values.join(" ")}` : name,
+    )
     .join("; ");
 }
 
@@ -126,7 +128,7 @@ export function buildConnectSrc(): string[] {
     }
   }
 
-  return Array.from(sources).join(" ");
+  return Array.from(sources);
 }
 
 /**
@@ -146,7 +148,7 @@ export function buildFrameSrc(): string[] {
     ...TRUSTED_WALLET_FRAME_ORIGINS,
     ...WALLET_FRAME_ALLOWLIST,
     ...configuredOrigins,
-  ].join(" ");
+  ];
 }
 
 /**

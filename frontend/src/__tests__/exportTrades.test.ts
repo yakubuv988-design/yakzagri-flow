@@ -3,7 +3,9 @@ import {
   serializeTradesToJson,
   sanitizeCsvField,
   generateExportFilename,
+  filterTradesForExport,
   type ExportableTrade,
+  type TradeExportFilters,
 } from '../lib/exportTrades';
 
 const sampleTrades: ExportableTrade[] = [
@@ -73,9 +75,23 @@ describe('serializeTradesToCsv', () => {
     const csv = serializeTradesToCsv(sampleTrades);
     const lines = csv.split('\r\n');
     expect(lines[0]).toBe(
-      'id,assetCode,assetName,side,amount,price,total,status,counterparty,createdAt',
+      'Trade ID,Date,Counterparty,Commodity,Volume,Escrow Amount,Status',
     );
     expect(lines).toHaveLength(3);
+  });
+
+  it('includes all required columns in the header row', () => {
+    const header = serializeTradesToCsv([]).split('\r\n')[0];
+    const columns = header.split(',');
+    expect(columns).toEqual([
+      'Trade ID',
+      'Date',
+      'Counterparty',
+      'Commodity',
+      'Volume',
+      'Escrow Amount',
+      'Status',
+    ]);
   });
 
   it('uses CRLF line endings per RFC-4180', () => {
@@ -137,7 +153,7 @@ describe('serializeTradesToCsv', () => {
   it('handles an empty trade list by emitting only the header', () => {
     const csv = serializeTradesToCsv([]);
     expect(csv).toBe(
-      'id,assetCode,assetName,side,amount,price,total,status,counterparty,createdAt',
+      'Trade ID,Date,Counterparty,Commodity,Volume,Escrow Amount,Status',
     );
   });
 
@@ -155,7 +171,80 @@ describe('serializeTradesToCsv', () => {
       },
     ];
     const csv = serializeTradesToCsv(trades);
-    expect(csv).toContain('3,BTC,,buy,1,1,1,completed,,2024-03-01T00:00:00.000Z');
+    expect(csv).toContain('3,2024-03-01T00:00:00.000Z,,BTC,1,1,completed');
+  });
+
+  it('escapes commas, quotes, newlines and formula prefixes in the new column set', () => {
+    const trades: ExportableTrade[] = [
+      {
+        ...sampleTrades[0],
+        counterparty: 'Smith, "John"',
+        assetName: '=cmd|calc',
+      },
+      {
+        ...sampleTrades[1],
+        counterparty: 'line1\nline2',
+        assetName: '+1+1',
+      },
+    ];
+    const csv = serializeTradesToCsv(trades);
+    expect(csv).toContain('"Smith, ""John"""');
+    expect(csv).toContain("'=cmd|calc");
+    expect(csv).toContain('"line1\nline2"');
+    expect(csv).toContain("'+1+1");
+  });
+});
+
+describe('filterTradesForExport', () => {
+  it('returns all trades when no filters are provided', () => {
+    expect(filterTradesForExport(sampleTrades, {})).toHaveLength(2);
+  });
+
+  it('filters by inclusive date range', () => {
+    const filters: TradeExportFilters = {
+      startDate: '2024-01-01',
+      endDate: '2024-01-01',
+    };
+    const result = filterTradesForExport(sampleTrades, filters);
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('1');
+  });
+
+  it('includes trades on the exact end date boundary', () => {
+    const filters: TradeExportFilters = { endDate: '2024-02-01' };
+    const result = filterTradesForExport(sampleTrades, filters);
+    expect(result.map((t) => t.id)).toEqual(['1', '2']);
+  });
+
+  it('excludes trades before the start date', () => {
+    const filters: TradeExportFilters = { startDate: '2024-01-15' };
+    const result = filterTradesForExport(sampleTrades, filters);
+    expect(result.map((t) => t.id)).toEqual(['2']);
+  });
+
+  it('filters by commodity case-insensitively', () => {
+    const result = filterTradesForExport(sampleTrades, { commodity: 'xlm' });
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('1');
+  });
+
+  it('matches commodity by asset name as well as code', () => {
+    const result = filterTradesForExport(sampleTrades, { commodity: 'usd coin' });
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('2');
+  });
+
+  it('combines date range and commodity filters', () => {
+    const result = filterTradesForExport(sampleTrades, {
+      startDate: '2024-01-01',
+      endDate: '2024-02-01',
+      commodity: 'USDC',
+    });
+    expect(result.map((t) => t.id)).toEqual(['2']);
+  });
+
+  it('returns an empty list when nothing matches', () => {
+    expect(filterTradesForExport(sampleTrades, { commodity: 'DOGE' })).toEqual([]);
   });
 });
 
