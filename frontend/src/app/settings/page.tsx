@@ -13,6 +13,7 @@ import {
   writePreferences,
   type AppPreferences,
 } from "@/lib/preferences";
+import { useUIStore, type CurrencyDisplay } from "@/stores/uiStore";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,13 @@ const LANGUAGE_OPTIONS: { value: Locale; label: string }[] = [
   { value: "ha", label: "Harshen Hausa" },
   { value: "yo", label: "Èdè Yorùbá" },
   { value: "ig", label: "Asụsụ Igbo" },
+];
+
+const CURRENCY_OPTIONS: { value: CurrencyDisplay; label: string }[] = [
+  { value: "cNGN", label: "cNGN" },
+  { value: "NGN", label: "NGN" },
+  { value: "USDC", label: "USDC" },
+  { value: "XLM", label: "XLM" },
 ];
 
 const LOCALE_COOKIE = "locale";
@@ -195,6 +203,9 @@ export default function SettingsPage() {
     authenticate,
     logout,
   } = useAuth();
+
+  const currency = useUIStore((s) => s.currency);
+  const setCurrency = useUIStore((s) => s.setCurrency);
 
   const [notifications, setNotifications] = useState(DEFAULT_PREFERENCES.notifications);
   const [prefs, setPrefs] = useState<Pick<AppPreferences, "network" | "currency" | "autoSignOut">>(DEFAULT_PREFERENCES);

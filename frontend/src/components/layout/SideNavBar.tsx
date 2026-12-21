@@ -12,6 +12,7 @@ export interface SideNavBarProps {
   isConnected: boolean;
   onConnectWallet: () => void;
   collapsed?: boolean;
+  onToggleCollapse?: () => void;
   walletAddress?: string | null;
   onClose?: () => void;
 }
@@ -116,6 +117,7 @@ export function SideNavBar({
   isConnected,
   onConnectWallet,
   collapsed = false,
+  onToggleCollapse,
   walletAddress,
   onClose,
 }: SideNavBarProps) {
@@ -215,6 +217,29 @@ export function SideNavBar({
           </Button>
         )}
       </div>
+
+      {onToggleCollapse && (
+        <div className="hidden lg:block p-2 border-t border-border-default">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="w-full h-9 rounded-lg flex items-center justify-center gap-2 text-text-secondary hover:text-text-primary hover:bg-surface-2 transition-all"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+          >
+            <svg
+              className={`w-4 h-4 transition-transform ${collapsed ? "rotate-180" : ""}`}
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <path d="M10 3L5 8l5 5" />
+            </svg>
+            {!collapsed && <span className="text-xs">Collapse</span>}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

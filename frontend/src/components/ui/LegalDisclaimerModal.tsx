@@ -1,153 +1,106 @@
 "use client";
-import { t as translateCopy } from "@/lib/i18n";
 
-
-import React from "react";
+import { useEffect, useState } from "react";
+import { ShieldAlert, CheckCircle2 } from "lucide-react";
 import {
-  Modal,
-  ModalBody,
-  ModalContent,
-  ModalDescription,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-} from "./Modal";
+  hasAcceptedLegalDisclaimer,
+  persistLegalDisclaimerAcceptance,
+} from "@/lib/legalDisclaimer";
 
-export const LEGAL_POLICY_VERSION = "2026.1";
-const DISCLAIMER_STORAGE_PREFIX = "amana:legal-disclaimer:";
-
-export function getDisclaimerStorageKey(
-  walletAddress: string = "anonymous",
-  policyVersion: string = LEGAL_POLICY_VERSION,
-): string {
-  return `${DISCLAIMER_STORAGE_PREFIX}${walletAddress.toLowerCase()}:${policyVersion}`;
-}
-
-export function hasAcceptedLegalDisclaimer(
-  walletAddress?: string | null,
-  policyVersion: string = LEGAL_POLICY_VERSION,
-): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    const key = getDisclaimerStorageKey(walletAddress ?? "anonymous", policyVersion);
-    return window.localStorage.getItem(key) === "accepted";
-  } catch {
-    return false;
-  }
-}
-
-export function persistLegalDisclaimerAcceptance(
-  walletAddress?: string | null,
-  policyVersion: string = LEGAL_POLICY_VERSION,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    const key = getDisclaimerStorageKey(walletAddress ?? "anonymous", policyVersion);
-    window.localStorage.setItem(key, "accepted");
-  } catch {
-    // Ignore storage errors in restricted environments.
-  }
-}
+const POLICY_VERSION = "1.0";
 
 interface LegalDisclaimerModalProps {
-  isOpen: boolean;
+  open: boolean;
   onAccept: () => void;
-  onDecline: () => void;
-  lossRatio: { buyer: number; seller: number };
-  tradeValueCngn: string;
-  walletAddress?: string | null;
-  policyVersion?: string;
 }
 
 export function LegalDisclaimerModal({
-  isOpen,
+  open,
   onAccept,
-  onDecline,
-  lossRatio,
-  tradeValueCngn,
-  walletAddress,
-  policyVersion = LEGAL_POLICY_VERSION,
 }: LegalDisclaimerModalProps) {
-  const buyerPercentage = lossRatio.buyer / 100;
-  const sellerPercentage = lossRatio.seller / 100;
+  const [acknowledged, setAcknowledged] = useState(false);
 
-  function handleAccept() {
-    persistLegalDisclaimerAcceptance(walletAddress, policyVersion);
+  useEffect(() => {
+    if (!open) {
+      setAcknowledged(false);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleAccept = () => {
+    if (!acknowledged) return;
+    persistLegalDisclaimerAcceptance(POLICY_VERSION);
     onAccept();
-  }
+  };
 
   return (
-    <Modal open={isOpen} onOpenChange={(open) => !open && onDecline()}>
-      <ModalContent
-        className="max-h-[90vh] flex flex-col"
-        mobileFullScreen={false}
-      >
-        <ModalHeader>
-          <ModalTitle>{translateCopy("ui.loss_sharing_terms_4dec970")}</ModalTitle>
-          <ModalDescription>
-            {translateCopy("ui.please_review_the_loss_sharing_a_ae16bb4")} (v{policyVersion})
-          </ModalDescription>
-        </ModalHeader>
-
-        <ModalBody className="scrollbar-thin scrollbar-thumb-white/10 flex-1">
-          <div className="space-y-4">
-            <p className="text-secondary text-sm">
-              {translateCopy("ui.by_locking_funds_in_this_escrow__1e76a82")}
-            </p>
-
-            <div className="bg-gold-muted/30 text-gold p-4 rounded-lg font-medium border border-gold/20">
-              <p className="text-sm mb-2">{translateCopy("ui.loss_allocation_e9d3d74")}</p>
-              <div className="flex justify-between items-center">
-                <span>{translateCopy("ui.buyer_bears_d389362")}</span>
-                <span className="font-bold">
-                  {(buyerPercentage * 100).toFixed(0)}%
-                </span>
-              </div>
-              <div className="flex justify-between items-center mt-2">
-                <span>{translateCopy("ui.seller_bears_62abdf0")}</span>
-                <span className="font-bold">
-                  {(sellerPercentage * 100).toFixed(0)}%
-                </span>
-              </div>
-            </div>
-
-            <div className="text-xs text-muted space-y-2">
-              <p>
-                <strong>{translateCopy("ui.trade_value_3823b72")}</strong> {tradeValueCngn} cNGN
-              </p>
-              <p>
-                {translateCopy("ui.in_the_event_of_loss_or_damage_d_b236614")}{" "}
-                {(buyerPercentage * parseFloat(tradeValueCngn || "0")).toFixed(
-                  2,
-                )}{" "}
-                {translateCopy("ui.cngn_and_the_seller_will_receive_223d344")}{" "}
-                {(sellerPercentage * parseFloat(tradeValueCngn || "0")).toFixed(
-                  2,
-                )}{" "}
-                {translateCopy("ui.cngn_after_applicable_fees_a9f273a")}
-              </p>
-              <p>
-                {translateCopy("ui.this_agreement_is_final_and_cann_602bd70")}
-              </p>
-            </div>
-          </div>
-        </ModalBody>
-
-        <ModalFooter className="sm:justify-stretch sm:[&>*]:flex-1">
-          <button
-            onClick={onDecline}
-            className="flex-1 px-4 py-2 rounded-lg border border-border-default text-secondary hover:bg-elevated transition-colors"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="legal-disclaimer-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    >
+      <div className="w-full max-w-lg rounded-xl border border-white/10 bg-surface-2 p-6 shadow-elev-3">
+        <div className="mb-4 flex items-center gap-2">
+          <ShieldAlert className="h-5 w-5 text-status-warning" aria-hidden="true" />
+          <h2
+            id="legal-disclaimer-title"
+            className="text-lg font-semibold text-text-primary"
           >
-            {translateCopy("ui.decline_b59cf9e")}
-          </button>
+            Legal Disclaimer
+          </h2>
+        </div>
+
+        <div className="max-h-64 overflow-y-auto pr-2 text-sm text-text-secondary">
+          <p className="mb-3">
+            By using this application you acknowledge that participation in
+            loss-sharing escrow arrangements carries financial risk. You are
+            solely responsible for reviewing the terms and understanding the
+            loss-sharing ratio before proceeding.
+          </p>
+          <p>
+            This software is provided &ldquo;as is&rdquo; without warranties of
+            any kind. Always consult independent legal and financial advice
+            before entering into binding agreements.
+          </p>
+        </div>
+
+        <label className="mt-4 flex cursor-pointer items-start gap-2 text-sm text-text-secondary">
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => setAcknowledged(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-default accent-status-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus"
+          />
+          <span>
+            I understand and agree to the loss-sharing ratio and escrow terms
+            (v{POLICY_VERSION})
+          </span>
+        </label>
+
+        <div className="mt-6 flex justify-end gap-2">
           <button
+            type="button"
+            disabled={!acknowledged}
             onClick={handleAccept}
-            className="flex-1 px-4 py-2 rounded-lg bg-gold text-text-inverse font-medium hover:bg-gold-hover transition-colors"
+            className="inline-flex items-center gap-2 rounded-lg bg-status-info px-4 py-2 text-sm font-medium text-text-inverse transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {translateCopy("ui.accept_proceed_c4c3042")}
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            Accept
           </button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+        </div>
+      </div>
+    </div>
   );
+}
+
+export function useLegalDisclaimerAccepted(): boolean {
+  const [accepted, setAccepted] = useState(false);
+
+  useEffect(() => {
+    setAccepted(hasAcceptedLegalDisclaimer(POLICY_VERSION));
+  }, []);
+
+  return accepted;
 }

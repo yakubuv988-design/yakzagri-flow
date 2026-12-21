@@ -1,10 +1,14 @@
-import { describe, it, expect, beforeEach } from "@jest/globals";
+import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
 import { useUIStore } from "@/stores/uiStore";
 
 describe("UI Store", () => {
   beforeEach(() => {
     useUIStore.getState().resetDefaults();
     localStorage.clear();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it("should toggle sidebar", () => {
@@ -16,6 +20,14 @@ describe("UI Store", () => {
   it("should switch currency", () => {
     useUIStore.getState().setCurrency("NGN");
     expect(useUIStore.getState().currencyDisplay).toBe("NGN");
+  });
+
+  it("should support all currency display values", () => {
+    const currencies = ["cNGN", "NGN", "USDC", "XLM"] as const;
+    for (const currency of currencies) {
+      useUIStore.getState().setCurrency(currency);
+      expect(useUIStore.getState().currencyDisplay).toBe(currency);
+    }
   });
 
   it("should persist state to localStorage", () => {
@@ -32,6 +44,24 @@ describe("UI Store", () => {
     }
   });
 
+  it("should not throw when localStorage is blocked", () => {
+    const getItemSpy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+
+    expect(() => {
+      useUIStore.getState().setCurrency("XLM");
+      useUIStore.getState().toggleSidebar();
+    }).not.toThrow();
+    expect(useUIStore.getState().currencyDisplay).toBe("XLM");
+
+    getItemSpy.mockRestore();
+    setItemSpy.mockRestore();
+  });
+
   it("should not expose a theme mechanism", () => {
     expect((useUIStore.getState() as Record<string, unknown>).theme).toBeUndefined();
     expect((useUIStore.getState() as Record<string, unknown>).setTheme).toBeUndefined();
@@ -44,6 +74,6 @@ describe("UI Store", () => {
     useUIStore.getState().resetDefaults();
 
     expect(useUIStore.getState().sidebarCollapsed).toBe(false);
-    expect(useUIStore.getState().currencyDisplay).toBe("USDC");
+    expect(useUIStore.getState().currencyDisplay).toBe("cNGN");
   });
 });

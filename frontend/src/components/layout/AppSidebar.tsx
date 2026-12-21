@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useFreighterIdentity } from "@/hooks/useFreighterIdentity";
 import { SideNavBar } from "@/components/layout/SideNavBar";
+import { useUIStore } from "@/store/useUIStore";
 import { clsx } from "clsx";
 
 const ROUTES_WITH_OWN_SIDEBAR = ["/assets"];
@@ -90,7 +91,8 @@ export function AppSidebar({ isOpen, onClose }: AppSidebarProps) {
             void connectWallet();
             onClose?.();
           }}
-          collapsed={false}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebar}
           walletAddress={address}
           onClose={onClose}
         />

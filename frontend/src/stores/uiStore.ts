@@ -1,7 +1,7 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 
-type CurrencyDisplay = "USDC" | "NGN";
+export type CurrencyDisplay = "cNGN" | "NGN" | "USDC" | "XLM";
 
 interface UIState {
   sidebarCollapsed: boolean;
@@ -13,7 +13,48 @@ interface UIState {
 
 const defaultState = {
   sidebarCollapsed: false,
-  currencyDisplay: "USDC" as CurrencyDisplay,
+  currencyDisplay: "cNGN" as CurrencyDisplay,
+};
+
+const memoryStorage: StateStorage = {
+  getItem: () => null,
+  setItem: () => {},
+  removeItem: () => {},
+};
+
+const safeStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) {
+        return memoryStorage.getItem(name);
+      }
+      return window.localStorage.getItem(name);
+    } catch {
+      return memoryStorage.getItem(name);
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) {
+        memoryStorage.setItem(name, value);
+        return;
+      }
+      window.localStorage.setItem(name, value);
+    } catch {
+      memoryStorage.setItem(name, value);
+    }
+  },
+  removeItem: (name) => {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) {
+        memoryStorage.removeItem(name);
+        return;
+      }
+      window.localStorage.removeItem(name);
+    } catch {
+      memoryStorage.removeItem(name);
+    }
+  },
 };
 
 export const useUIStore = create<UIState>()(
@@ -27,6 +68,7 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: "amana-ui-storage",
+      storage: createJSONStorage(() => safeStorage),
     },
   ),
 );
