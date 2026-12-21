@@ -1,169 +1,174 @@
-"use client";
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getApiBaseUrl } from "@/lib/api/env";
+const HEALTH_CHECK_URL = '/api/health';
+const FALLBACK_CHECK_URL = '/api/flags';
+const MIN_INTERVAL_MS = 5000;
+const MAX_INTERVAL_MS = 60000;
+const PROBE_TIMEOUT_MS = 10000;
 
-export interface UseOfflineReturn {
-  isOffline: boolean;
-  wasOffline: boolean;
+export type ConnectionStatus = 'online' | 'offline' | 'backend-unreachable';
+
+export interface UseOfflineResult {
   isOnline: boolean;
-  retryOnline: () => Promise<void>;
+  isOffline: boolean;
+  status: ConnectionStatus;
+  checkConnection: () => Promise<boolean>;
 }
 
-// Use same-origin /api health probe instead of google (CSP connect-src blocks external)
-// Falls back to navigator.onLine if fetch probe fails due to CORS
-const BASE_PROBE_INTERVAL_MS = 5000;
-const MAX_PROBE_INTERVAL_MS = 60000;
-const BACKOFF_FACTOR = 2;
-const BROADCAST_CHANNEL_NAME = "offline-status";
-
-function getProbeUrl(): string {
+async function probe(url: string, signal: AbortSignal): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  signal.addEventListener('abort', onAbort);
   try {
-    const base = getApiBaseUrl();
-    // Use /health or /trades as lightweight probe; health is cheapest
-    return `${base}/health`;
-  } catch {
-    return "/api/health";
+    return await fetch(url, { signal: controller.signal, cache: 'no-store' });
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', onAbort);
   }
 }
 
-export function useOffline(): UseOfflineReturn {
-  const [isOffline, setIsOffline] = useState(false);
-  const [wasOffline, setWasOffline] = useState(false);
+export function useOffline(): UseOfflineResult {
+  const [status, setStatus] = useState<ConnectionStatus>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'online',
+  );
 
-  // Adaptive cadence: interval grows while the connection stays stable.
-  const intervalRef = useRef(BASE_PROBE_INTERVAL_MS);
+  const isMountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const channelRef = useRef<BroadcastChannel | null>(null);
+  const intervalRef = useRef(MIN_INTERVAL_MS);
 
-  const checkOnlineStatus = useCallback(async () => {
-    // Fast path: navigator.onLine false => offline
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setIsOffline(true);
-      setWasOffline(true);
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const checkConnection = useCallback(async (): Promise<boolean> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (isMountedRef.current) setStatus('offline');
       return false;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
+      const response = await probe(HEALTH_CHECK_URL, controller.signal);
+      if (!isMountedRef.current || controller.signal.aborted) return false;
 
-      const probeUrl = getProbeUrl();
-      const response = await fetch(probeUrl, {
-        method: "GET",
-        cache: "no-cache",
-        signal: controller.signal,
-        // Don't send custom headers that trigger CORS preflight on same-origin requests
-      });
-
-      clearTimeout(timeoutId);
-
-      const online = response.ok || (response.status >= 200 && response.status < 500);
-      // 5xx still means network is up (server reachable)
-      const isActuallyOnline = online || response.status === 0;
-      setIsOffline(!isActuallyOnline);
-      if (!isActuallyOnline) {
-        setWasOffline(true);
+      if (response.ok) {
+        intervalRef.current = MIN_INTERVAL_MS;
+        setStatus('online');
+        return true;
       }
-      // If online, keep wasOffline flag until caller clears it via retryOnline
-      return isActuallyOnline;
-    } catch {
-      // If fetch fails, treat as offline for safety
-      const offline = typeof navigator !== "undefined" ? !navigator.onLine : true;
-      if (offline) {
-        // Probe failure => consider offline (conservative)
-        setIsOffline(true);
-        setWasOffline(true);
+
+      // Backend responded with an error (e.g. 5xx) while device is online.
+      if (response.status >= 500) {
+        setStatus('backend-unreachable');
         return false;
       }
-      // Navigator says online but fetch failed; keep current state and return false
-      setIsOffline(true);
-      setWasOffline(true);
+
+      setStatus('online');
+      return true;
+    } catch (error) {
+      if (!isMountedRef.current || controller.signal.aborted) return false;
+
+      // Distinguish genuine device offline from backend/CORS failures.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setStatus('offline');
+        return false;
+      }
+
+      // Device reports online; verify via same-origin fallback before forcing offline.
+      try {
+        const fallback = await probe(FALLBACK_CHECK_URL, controller.signal);
+        if (!isMountedRef.current || controller.signal.aborted) return false;
+        if (fallback.ok || fallback.status < 500) {
+          setStatus('online');
+          return true;
+        }
+      } catch {
+        // fall through to backend-unreachable
+      }
+
+      if (isMountedRef.current && !controller.signal.aborted) {
+        setStatus('backend-unreachable');
+      }
       return false;
     }
   }, []);
 
-  const retryOnline = useCallback(async () => {
-    // A manual retry resets the cadence so we probe eagerly again.
-    intervalRef.current = BASE_PROBE_INTERVAL_MS;
-    const online = await checkOnlineStatus();
-    if (online) {
-      setWasOffline(false);
-    }
-  }, [checkOnlineStatus]);
+  const scheduleNext = useCallback(() => {
+    clearTimer();
+    if (!isMountedRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+    const delay = intervalRef.current;
+    intervalRef.current = Math.min(intervalRef.current * 2, MAX_INTERVAL_MS);
+
+    timerRef.current = setTimeout(async () => {
+      timerRef.current = null;
+      if (!isMountedRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      await checkConnection();
+      if (!isMountedRef.current) return;
+      scheduleNext();
+    }, delay);
+  }, [checkConnection, clearTimer]);
 
   useEffect(() => {
+    isMountedRef.current = true;
+
     const handleOnline = () => {
-      setIsOffline(false);
-      // keep wasOffline true until consumer handles replay, then they call retryOnline to clear
+      if (!isMountedRef.current) return;
+      intervalRef.current = MIN_INTERVAL_MS;
+      setStatus('online');
+      void checkConnection();
     };
+
     const handleOffline = () => {
-      setIsOffline(true);
-      setWasOffline(true);
+      if (!isMountedRef.current) return;
+      setStatus('offline');
     };
 
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
+    const handleVisibilityChange = () => {
+      if (!isMountedRef.current) return;
+      if (document.visibilityState === 'hidden') {
+        clearTimer();
+      } else {
+        intervalRef.current = MIN_INTERVAL_MS;
+        void checkConnection().then(() => {
+          if (isMountedRef.current) scheduleNext();
+        });
+      }
+    };
 
-    // Share offline/online state across tabs so only one tab drives the cadence.
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-      channelRef.current = channel;
-      channel.onmessage = (event: MessageEvent) => {
-        const data = event.data as { type?: string; isOffline?: boolean } | null;
-        if (!data || data.type !== "offline-status") return;
-        if (typeof data.isOffline === "boolean") {
-          setIsOffline(data.isOffline);
-          if (data.isOffline) {
-            setWasOffline(true);
-          }
-        }
-      };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    if (document.visibilityState !== 'hidden') {
+      scheduleNext();
     }
 
-    const scheduleNext = () => {
-      timerRef.current = setTimeout(async () => {
-        const online = await checkOnlineStatus();
-        if (online) {
-          // Connection stable: back off the probe frequency.
-          intervalRef.current = Math.min(
-            intervalRef.current * BACKOFF_FACTOR,
-            MAX_PROBE_INTERVAL_MS,
-          );
-        } else {
-          // Connection unstable: probe eagerly again.
-          intervalRef.current = BASE_PROBE_INTERVAL_MS;
-        }
-        channelRef.current?.postMessage({
-          type: "offline-status",
-          isOffline: !online,
-        });
-        scheduleNext();
-      }, intervalRef.current);
-    };
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    checkOnlineStatus();
-    scheduleNext();
-
     return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      if (channel) {
-        channel.close();
-        channelRef.current = null;
-      }
+      isMountedRef.current = false;
+      clearTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [checkOnlineStatus]);
+  }, [checkConnection, clearTimer, scheduleNext]);
 
   return {
-    isOffline,
-    wasOffline,
-    isOnline: !isOffline,
-    retryOnline,
+    isOnline: status === 'online',
+    isOffline: status === 'offline',
+    status,
+    checkConnection,
   };
 }

@@ -12,9 +12,17 @@ describe('useOffline', () => {
     });
   };
 
+  const setVisibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => state,
+    });
+  };
+
   beforeEach(() => {
     jest.useFakeTimers();
     setOnline(true);
+    setVisibility('visible');
     onlineGetter = jest.spyOn(window.navigator, 'onLine', 'get');
   });
 
@@ -114,6 +122,53 @@ describe('useOffline', () => {
 
     await waitFor(() => {
       expect(result.current.isOnline).toBe(false);
+    });
+  });
+
+  it('aborts in-flight probes and clears timers on unmount', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    global.fetch = jest.fn((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {
+        // never resolves
+      });
+    }) as unknown as typeof fetch;
+
+    const { result, unmount } = renderHook(() => useOffline());
+
+    act(() => {
+      void result.current.checkConnection?.();
+    });
+
+    unmount();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('pauses polling while hidden and resumes on visibility', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true } as Response);
+
+    renderHook(() => useOffline());
+
+    act(() => {
+      setVisibility('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    const callsWhileHidden = (global.fetch as jest.Mock).mock.calls.length;
+    act(() => {
+      jest.advanceTimersByTime(60000);
+    });
+    expect((global.fetch as jest.Mock).mock.calls.length).toBe(callsWhileHidden);
+
+    act(() => {
+      setVisibility('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect((global.fetch as jest.Mock).mock.calls.length).toBeGreaterThan(callsWhileHidden);
     });
   });
 });
