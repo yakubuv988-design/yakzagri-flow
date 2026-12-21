@@ -1,6 +1,14 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { IntlProvider } from 'react-intl';
-import { DEFAULT_LOCALE, Locale, messages, isRTL } from './index';
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  DEFAULT_LOCALE,
+  Locale,
+  localeDirection,
+  persistLocale,
+  resolveLocale,
+  setActiveLocale,
+} from '@/lib/i18n/config';
 
 interface LocaleContextValue {
   locale: Locale;
@@ -10,50 +18,41 @@ interface LocaleContextValue {
 
 const LocaleContext = createContext<LocaleContextValue | undefined>(undefined);
 
-const STORAGE_KEY = 'app.locale';
-
-function getInitialLocale(): Locale {
-  if (typeof window === 'undefined') {
-    return DEFAULT_LOCALE;
-  }
-  const stored = window.localStorage.getItem(STORAGE_KEY) as Locale | null;
-  if (stored && messages[stored]) {
-    return stored;
-  }
-  return DEFAULT_LOCALE;
-}
-
 export function LocaleProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(getInitialLocale);
+  const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
 
-  const setLocale = (next: Locale) => {
-    setLocaleState(next);
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(STORAGE_KEY, next);
+  const applyDocumentLocale = useCallback((next: Locale) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = next;
+      document.documentElement.dir = localeDirection(next);
     }
-  };
-
-  const rtl = isRTL(locale);
+  }, []);
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.dir = rtl ? 'rtl' : 'ltr';
-      document.documentElement.lang = locale;
-    }
-  }, [locale, rtl]);
+    const stored = resolveLocale();
+    setActiveLocale(stored);
+    setLocaleState(stored);
+    applyDocumentLocale(stored);
+  }, [applyDocumentLocale]);
+
+  const setLocale = useCallback(
+    (next: Locale) => {
+      setActiveLocale(next);
+      persistLocale(next);
+      setLocaleState(next);
+      applyDocumentLocale(next);
+    },
+    [applyDocumentLocale],
+  );
+
+  const rtl = localeDirection(locale) === 'rtl';
 
   const value = useMemo<LocaleContextValue>(
     () => ({ locale, setLocale, isRTL: rtl }),
-    [locale, rtl],
+    [locale, setLocale, rtl],
   );
 
-  return (
-    <LocaleContext.Provider value={value}>
-      <IntlProvider locale={locale} messages={messages[locale]} defaultLocale={DEFAULT_LOCALE}>
-        {children}
-      </IntlProvider>
-    </LocaleContext.Provider>
-  );
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 }
 
 export function useLocale(): LocaleContextValue {

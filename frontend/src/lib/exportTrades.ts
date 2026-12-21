@@ -108,6 +108,193 @@ export function tradesToJson(trades: ExportableTrade[]): string {
 }
 
 /**
+ * Canonical row shape used for the Trades page CSV export.
+ */
+export interface TradeCsvRow {
+  tradeId: string;
+  date: string;
+  counterparty: string;
+  commodity: string;
+  volume: string | number;
+  escrowAmount: string | number;
+  status: string;
+}
+
+/**
+ * Required CSV column headers for the Trades page export, in order.
+ */
+export const TRADE_CSV_COLUMNS = [
+  "Trade ID",
+  "Date",
+  "Counterparty",
+  "Commodity",
+  "Volume",
+  "Escrow Amount",
+  "Status",
+] as const;
+
+/**
+ * Optional filters applied before serializing trades to CSV.
+ */
+export interface TradeExportFilters {
+  /** Inclusive date range. Values may be ISO strings or Date objects. */
+  dateRange?: {
+    from?: string | Date | null;
+    to?: string | Date | null;
+  };
+  /** Case-insensitive commodity match. */
+  commodity?: string | null;
+}
+
+/** Read the first present value among the given keys from a trade record. */
+function pickField(trade: ExportableTrade, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = trade[key];
+    if (value !== undefined && value !== null && value !== "") {
+      return value;
+    }
+  }
+  return "";
+}
+
+/** Coerce a trade date value into a Date, or null when unparseable. */
+function toTradeDate(value: unknown): Date | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === "number") {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+/** Normalize a filter bound into a Date, or null when absent/invalid. */
+function toFilterBound(value: string | Date | null | undefined): Date | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  return toTradeDate(value);
+}
+
+/**
+ * Filter trades by an optional inclusive date range and case-insensitive
+ * commodity match. Trades missing a parseable date are excluded when a date
+ * range is supplied.
+ */
+export function filterTradesForExport(
+  trades: ExportableTrade[],
+  filters: TradeExportFilters = {}
+): ExportableTrade[] {
+  const { dateRange, commodity } = filters;
+
+  const from = toFilterBound(dateRange?.from);
+  const to = toFilterBound(dateRange?.to);
+  const hasDateFilter = from !== null || to !== null;
+
+  const commodityFilter =
+    typeof commodity === "string" && commodity.trim().length > 0
+      ? commodity.trim().toLowerCase()
+      : null;
+
+  return trades.filter((trade) => {
+    if (!trade || typeof trade !== "object") {
+      return false;
+    }
+
+    if (hasDateFilter) {
+      const tradeDate = toTradeDate(
+        pickField(trade, ["date", "createdAt", "timestamp", "tradeDate"])
+      );
+      if (!tradeDate) {
+        return false;
+      }
+      if (from && tradeDate.getTime() < from.getTime()) {
+        return false;
+      }
+      if (to && tradeDate.getTime() > to.getTime()) {
+        return false;
+      }
+    }
+
+    if (commodityFilter) {
+      const tradeCommodity = pickField(trade, [
+        "commodity",
+        "commodityName",
+        "asset",
+        "assetName",
+      ]);
+      if (String(tradeCommodity).toLowerCase() !== commodityFilter) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+/**
+ * Map a trade record onto the canonical CSV row shape.
+ */
+function toTradeCsvRow(trade: ExportableTrade): TradeCsvRow {
+  return {
+    tradeId: String(
+      pickField(trade, ["tradeId", "id", "trade_id"])
+    ),
+    date: String(pickField(trade, ["date", "createdAt", "timestamp", "tradeDate"])),
+    counterparty: String(
+      pickField(trade, ["counterparty", "counterpartyName", "buyer", "seller"])
+    ),
+    commodity: String(
+      pickField(trade, ["commodity", "commodityName", "asset", "assetName"])
+    ),
+    volume: pickField(trade, ["volume", "amount", "quantity"]) as
+      | string
+      | number,
+    escrowAmount: pickField(trade, [
+      "escrowAmount",
+      "escrow_amount",
+      "escrow",
+    ]) as string | number,
+    status: String(pickField(trade, ["status", "state"])),
+  };
+}
+
+/**
+ * Filter trades and serialize them to CSV using the canonical Trades page
+ * column order. Special characters and formula-injection prefixes are handled
+ * by `escapeCsvField`.
+ */
+export function tradesToFilteredCsv(
+  trades: ExportableTrade[],
+  filters: TradeExportFilters = {}
+): string {
+  const filtered = filterTradesForExport(trades, filters);
+  const rows = filtered.map(toTradeCsvRow);
+
+  const header = TRADE_CSV_COLUMNS.map((col) => escapeCsvField(col)).join(",");
+  const body = rows.map((row) =>
+    [
+      row.tradeId,
+      row.date,
+      row.counterparty,
+      row.commodity,
+      row.volume,
+      row.escrowAmount,
+      row.status,
+    ]
+      .map((value) => escapeCsvField(value))
+      .join(",")
+  );
+
+  return [header, ...body].join("\r\n");
+}
+
+/**
  * Collect the union of keys across all trades, preserving first-seen order.
  */
 function collectColumns(trades: ExportableTrade[]): string[] {
