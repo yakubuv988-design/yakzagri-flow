@@ -35,6 +35,32 @@ function truncateAddress(
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to legacy fallback
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function WalletAddressBadge({
   address,
   truncate = "middle",
@@ -64,18 +90,16 @@ export function WalletAddressBadge({
   }, []);
 
   const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopied(true);
-      if (resetTimerRef.current) {
-        clearTimeout(resetTimerRef.current);
-      }
+    const ok = await copyToClipboard(address);
+    setCopied(ok);
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+    }
+    if (ok) {
       resetTimerRef.current = setTimeout(() => {
         setCopied(false);
         resetTimerRef.current = null;
       }, 2000);
-    } catch {
-      setCopied(false);
     }
   };
 
@@ -83,10 +107,12 @@ export function WalletAddressBadge({
     <div
       className={`group bg-surface-elevated border border-border-default rounded-md px-2 py-1 font-mono text-sm inline-flex items-center gap-1.5 ${className ?? ""}`}
     >
-      <span className="text-text-secondary">{displayAddress}</span>
+      <span className="stellar-address text-text-secondary" title={address}>
+        {displayAddress}
+      </span>
 
-      <span aria-live="polite" className="sr-only">
-        {copied ? "Address copied to clipboard" : ""}
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? translateCopy("ui.copied_to_clipboard") : ""}
       </span>
 
       {showCopy && (
