@@ -10,20 +10,29 @@ interface ImageLightboxProps {
   src: string;
   alt: string;
   onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
 }
 
 /** Full-screen image viewer with zoom and rotation, closed by Escape or a backdrop click (#398). */
-export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
+export function ImageLightbox({ src, alt, onClose, onPrev, onNext }: ImageLightboxProps) {
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
 
   useEffect(() => {
+    setZoom(1);
+    setRotation(0);
+  }, [src]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
+      else if (event.key === "ArrowLeft" && onPrev) onPrev();
+      else if (event.key === "ArrowRight" && onNext) onNext();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, onPrev, onNext]);
 
   const controlClass =
     "rounded-md border border-white/20 px-3 py-1 text-sm text-white hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white";
@@ -40,6 +49,11 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
         className="flex items-center justify-center gap-2 p-3"
         onClick={(event) => event.stopPropagation()}
       >
+        {onPrev && (
+          <button type="button" className={controlClass} aria-label="Previous image" onClick={onPrev}>
+            ‹
+          </button>
+        )}
         <button type="button" className={controlClass} aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}>
           −
         </button>
@@ -49,6 +63,11 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
         <button type="button" className={controlClass} aria-label="Rotate" onClick={() => setRotation((r) => (r + 90) % 360)}>
           Rotate
         </button>
+        {onNext && (
+          <button type="button" className={controlClass} aria-label="Next image" onClick={onNext}>
+            ›
+          </button>
+        )}
         <button type="button" className={controlClass} onClick={onClose}>
           Close
         </button>

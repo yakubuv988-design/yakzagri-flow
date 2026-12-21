@@ -1,41 +1,56 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import AdminLayout from "../layout";
-import { useAuth } from "@/hooks/useAuth";
-import { useIsAdmin } from "@/hooks/useIsAdmin";
+import { useAdmin } from "@/hooks/useAdmin";
 
 const mockReplace = jest.fn();
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace }),
 }));
-jest.mock("@/hooks/useAuth");
-jest.mock("@/hooks/useIsAdmin");
+jest.mock("@/hooks/useAdmin");
+jest.mock("@/components/LoadingState", () => ({
+  LoadingState: () => <div data-testid="loading-state">Loading...</div>,
+}));
+jest.mock("@/components/ErrorBoundary", () => ({
+  ErrorBoundary: ({
+    children,
+    backHref,
+    backLabel,
+  }: {
+    children: React.ReactNode;
+    backHref?: string;
+    backLabel?: string;
+  }) => (
+    <div data-testid="error-boundary" data-back-href={backHref} data-back-label={backLabel}>
+      {children}
+    </div>
+  ),
+}));
 
-const mockUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
-const mockUseIsAdmin = useIsAdmin as jest.MockedFunction<typeof useIsAdmin>;
+const mockUseAdmin = useAdmin as jest.MockedFunction<typeof useAdmin>;
 
 describe("AdminLayout route guard", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it("renders nothing and does not redirect while auth is still loading", () => {
-    mockUseAuth.mockReturnValue({ isAuthenticated: false, isLoading: true } as ReturnType<typeof useAuth>);
-    mockUseIsAdmin.mockReturnValue(false);
+  it("renders a loading state while useAdmin is loading", () => {
+    mockUseAdmin.mockReturnValue({ isAdmin: false, isLoading: true } as ReturnType<typeof useAdmin>);
 
-    const { container } = render(
+    render(
       <AdminLayout>
         <div>admin content</div>
       </AdminLayout>,
     );
 
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByTestId("loading-state")).toBeInTheDocument();
+    expect(screen.getByTestId("loading-state").parentElement).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText("admin content")).not.toBeInTheDocument();
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it("redirects to /access-denied when the caller is not authenticated", async () => {
-    mockUseAuth.mockReturnValue({ isAuthenticated: false, isLoading: false } as ReturnType<typeof useAuth>);
-    mockUseIsAdmin.mockReturnValue(false);
+  it("redirects to /access-denied when the caller is not an admin", async () => {
+    mockUseAdmin.mockReturnValue({ isAdmin: false, isLoading: false } as ReturnType<typeof useAdmin>);
 
     render(
       <AdminLayout>
@@ -49,25 +64,8 @@ describe("AdminLayout route guard", () => {
     expect(screen.queryByText("admin content")).not.toBeInTheDocument();
   });
 
-  it("redirects to /access-denied when authenticated but not an admin", async () => {
-    mockUseAuth.mockReturnValue({ isAuthenticated: true, isLoading: false } as ReturnType<typeof useAuth>);
-    mockUseIsAdmin.mockReturnValue(false);
-
-    render(
-      <AdminLayout>
-        <div>admin content</div>
-      </AdminLayout>,
-    );
-
-    await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith("/access-denied");
-    });
-    expect(screen.queryByText("admin content")).not.toBeInTheDocument();
-  });
-
-  it("renders children without redirecting for an authenticated admin", async () => {
-    mockUseAuth.mockReturnValue({ isAuthenticated: true, isLoading: false } as ReturnType<typeof useAuth>);
-    mockUseIsAdmin.mockReturnValue(true);
+  it("renders children without redirecting for an authenticated admin", () => {
+    mockUseAdmin.mockReturnValue({ isAdmin: true, isLoading: false } as ReturnType<typeof useAdmin>);
 
     render(
       <AdminLayout>
@@ -77,5 +75,19 @@ describe("AdminLayout route guard", () => {
 
     expect(screen.getByText("admin content")).toBeInTheDocument();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("wires ErrorBoundary recovery to the valid /admin/streams route", () => {
+    mockUseAdmin.mockReturnValue({ isAdmin: true, isLoading: false } as ReturnType<typeof useAdmin>);
+
+    render(
+      <AdminLayout>
+        <div>admin content</div>
+      </AdminLayout>,
+    );
+
+    const boundary = screen.getByTestId("error-boundary");
+    expect(boundary).toHaveAttribute("data-back-href", "/admin/streams");
+    expect(boundary).toHaveAttribute("data-back-label", "Back to admin streams");
   });
 });

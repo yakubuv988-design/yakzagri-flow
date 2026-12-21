@@ -5,6 +5,9 @@ import { TransactionBuilder } from '@stellar/stellar-sdk';
 
 const DEFAULT_NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 
+/** Threshold (seconds) below which the countdown is announced via aria-live. */
+const URGENT_THRESHOLD_SECONDS = 30;
+
 export interface UseXdrExpiryOptions {
   /** Unsigned transaction XDR string. If provided, maxTime is parsed from it. */
   xdr?: string | null;
@@ -21,6 +24,8 @@ export interface UseXdrExpiryResult {
   remainingSeconds: number;
   /** Whether the transaction has expired. */
   isExpired: boolean;
+  /** Whether the remaining time is below the urgent warning threshold. */
+  isUrgent: boolean;
   /** Re-invokes the caller-provided refetch callback. */
   refresh: () => void;
 }
@@ -127,6 +132,10 @@ export function useXdrExpiry(options: UseXdrExpiryOptions = {}): UseXdrExpiryRes
   }, [resolvedExpiresAt, computeRemaining]);
 
   const isExpired = resolvedExpiresAt !== null && remainingSeconds <= 0;
+  const isUrgent =
+    resolvedExpiresAt !== null &&
+    !isExpired &&
+    remainingSeconds <= URGENT_THRESHOLD_SECONDS;
 
   const refresh = useCallback(() => {
     if (onRefresh) {
@@ -134,7 +143,7 @@ export function useXdrExpiry(options: UseXdrExpiryOptions = {}): UseXdrExpiryRes
     }
   }, [onRefresh]);
 
-  return { remainingSeconds, isExpired, refresh };
+  return { remainingSeconds, isExpired, isUrgent, refresh };
 }
 
 /**
@@ -152,6 +161,10 @@ export interface XdrCountdownBadgeProps extends UseXdrExpiryOptions {
   className?: string;
   /** Optional label for the refresh button. */
   refreshLabel?: string;
+  /** Optional label for the expired state. */
+  expiredLabel?: string;
+  /** Optional label prefix for the countdown. */
+  countdownLabel?: string;
 }
 
 /**
@@ -161,9 +174,11 @@ export interface XdrCountdownBadgeProps extends UseXdrExpiryOptions {
 export function XdrCountdownBadge({
   className,
   refreshLabel = 'Refresh Transaction',
+  expiredLabel = 'Transaction expired',
+  countdownLabel = 'Expires in',
   ...options
 }: XdrCountdownBadgeProps) {
-  const { remainingSeconds, isExpired, refresh } = useXdrExpiry(options);
+  const { remainingSeconds, isExpired, isUrgent, refresh } = useXdrExpiry(options);
 
   // Keep a stable reference to the latest refresh for the button handler.
   const refreshRef = useRef(refresh);
@@ -185,9 +200,11 @@ export function XdrCountdownBadge({
       >
         <span
           className="xdr-countdown-badge__expired"
+          role="status"
+          aria-live="polite"
           style={{ color: '#b91c1c', fontWeight: 600 }}
         >
-          Transaction expired
+          {expiredLabel}
         </span>
         <button
           type="button"
@@ -206,10 +223,16 @@ export function XdrCountdownBadge({
       className={className}
       data-testid="xdr-countdown-badge"
       data-expired="false"
+      data-urgent={isUrgent ? 'true' : 'false'}
       style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
     >
-      <span className="xdr-countdown-badge__time">
-        Expires in {formatRemaining(remainingSeconds)}
+      <span
+        className="xdr-countdown-badge__time"
+        role="status"
+        aria-live={isUrgent ? 'polite' : 'off'}
+        style={isUrgent ? { color: '#b45309', fontWeight: 600 } : undefined}
+      >
+        {countdownLabel} {formatRemaining(remainingSeconds)}
       </span>
     </div>
   );

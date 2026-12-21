@@ -3,17 +3,9 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAdmin } from "@/hooks/useAdmin";
-import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { LoadingState } from "@/components/LoadingState";
 
-/**
- * Layout for every page under `/admin`. Wraps the route guard (redirects
- * unauthenticated/non-admin callers away before admin content renders) and
- * the ErrorBoundary so an unexpected error on an admin page shows a
- * recoverable fallback instead of crashing the app shell.
- *
- * Gating uses the consolidated `useAdmin` hook (identity + allowlist +
- * feature flag) so admin access has a single source of truth.
- */
 export default function AdminLayout({
   children,
 }: {
@@ -23,18 +15,28 @@ export default function AdminLayout({
   const { isAdmin, isLoading } = useAdmin();
 
   useEffect(() => {
-    if (isLoading) return;
-    if (!isAdmin) {
+    if (!isLoading && !isAdmin) {
       router.replace("/access-denied");
     }
-  }, [isLoading, isAdmin, router]);
+  }, [isAdmin, isLoading, router]);
 
-  if (isLoading || !isAdmin) {
+  if (isLoading) {
+    return (
+      <div aria-busy="true">
+        <LoadingState />
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
     return null;
   }
 
   return (
-    <ErrorBoundary backLabel="Back to admin" backHref="/admin">
+    <ErrorBoundary
+      backLabel="Back to admin streams"
+      backHref="/admin/streams"
+    >
       {children}
     </ErrorBoundary>
   );

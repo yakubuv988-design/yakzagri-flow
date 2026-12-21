@@ -3,6 +3,7 @@
 import React, { useRef } from "react";
 import { t as translateCopy } from "@/lib/i18n";
 import type { TradeResponse } from "@/lib/api";
+import { useXdrExpiry } from "@/hooks/useXdrExpiry";
 import {
   Modal,
   ModalBody,
@@ -59,6 +60,8 @@ export function ConfirmModal({
   modal,
   onClose,
   onConfirm,
+  onRebuild,
+  xdrExpiresAt,
   busy,
   disputeReason,
   setDisputeReason,
@@ -68,6 +71,8 @@ export function ConfirmModal({
   modal: ActionModal;
   onClose: () => void;
   onConfirm: () => void;
+  onRebuild?: () => void;
+  xdrExpiresAt?: number | null;
   busy: boolean;
   disputeReason: string;
   setDisputeReason: (v: string) => void;
@@ -79,6 +84,11 @@ export function ConfirmModal({
     modal?.type === "dispute"
       ? validateDisputeForm({ reason: disputeReason, category: disputeCategory })
       : { valid: true };
+
+  const expiry = useXdrExpiry(xdrExpiresAt ?? null);
+  const hasExpiry = xdrExpiresAt != null;
+  const isExpired = hasExpiry && expiry.isExpired;
+  const isUrgent = hasExpiry && !expiry.isExpired && expiry.remainingSeconds < 30;
 
   return (
     <Modal
@@ -100,6 +110,23 @@ export function ConfirmModal({
               <ModalTitle>{CONFIRM_TITLES[modal.type]}</ModalTitle>
               <ModalDescription>{confirmDescription(modal)}</ModalDescription>
             </ModalHeader>
+
+            {hasExpiry && (
+              <div
+                className={`mx-6 mt-3 rounded-lg border px-3 py-2 text-xs ${
+                  isExpired
+                    ? "border-status-danger/40 bg-status-danger/10 text-status-danger"
+                    : isUrgent
+                      ? "border-status-warning/40 bg-status-warning/10 text-status-warning"
+                      : "border-border-default bg-bg-subtle text-text-secondary"
+                }`}
+                aria-live="polite"
+              >
+                {isExpired
+                  ? translateCopy("ui.xdr_expired_rebuild")
+                  : `${translateCopy("ui.xdr_expires_in")} ${expiry.remainingSeconds}s`}
+              </div>
+            )}
 
             {modal.type === "dispute" && (
               <ModalBody className="space-y-3">
@@ -156,18 +183,33 @@ export function ConfirmModal({
               >
                 {translateCopy("common.cancel")}
               </button>
-              <button
-                type="button"
-                onClick={onConfirm}
-                disabled={busy || (modal.type === "dispute" && !disputeValidation.valid)}
-                className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                  modal.type === "dispute"
-                    ? "bg-status-danger text-white hover:bg-status-danger/80"
-                    : "bg-gold text-text-inverse hover:bg-gold-hover"
-                }`}
-              >
-                {busy ? "Processing…" : "Confirm"}
-              </button>
+              {isExpired && onRebuild ? (
+                <button
+                  type="button"
+                  onClick={onRebuild}
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-gold text-text-inverse hover:bg-gold-hover"
+                >
+                  {translateCopy("ui.rebuild_transaction")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onConfirm}
+                  disabled={
+                    busy ||
+                    isExpired ||
+                    (modal.type === "dispute" && !disputeValidation.valid)
+                  }
+                  className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    modal.type === "dispute"
+                      ? "bg-status-danger text-white hover:bg-status-danger/80"
+                      : "bg-gold text-text-inverse hover:bg-gold-hover"
+                  }`}
+                >
+                  {busy ? "Processing…" : "Confirm"}
+                </button>
+              )}
             </ModalFooter>
           </>
         )}
