@@ -6,6 +6,8 @@
  * app links (see frontend/public/.well-known/*). Keep the two tables in sync.
  */
 
+import { resolveStellarNetwork } from "@/lib/stellar/broadcast";
+
 export const APP_SCHEME = "amanavault";
 export const WEB_ORIGIN = "https://amanavault.app";
 
@@ -45,6 +47,12 @@ const ROUTES: LinkRoute[] = [
     toAppUrl: (p) => `${APP_SCHEME}://evidence/${encodeURIComponent(p.tradeId)}`,
   },
   {
+    screen: "CreateTrade",
+    match: /^\/trades\/create\/?$/,
+    toParams: () => ({}),
+    toAppUrl: () => `${APP_SCHEME}://trades/create`,
+  },
+  {
     screen: "TradeList",
     match: /^\/trades\/?$/,
     toParams: () => ({}),
@@ -68,10 +76,13 @@ const STELLAR_EXPLORER_BASE: Record<StellarNetwork, string> = {
 /**
  * Resolve the active Stellar network from the public env var
  * (`NEXT_PUBLIC_STELLAR_NETWORK`), defaulting to testnet.
+ *
+ * Delegates to the shared `resolveStellarNetwork()` helper so that mainnet
+ * (and the legacy `"public"` alias) resolve consistently across the app.
  */
 export function stellarNetwork(): StellarNetwork {
-  const raw = (process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? "").trim().toLowerCase();
-  return raw === "mainnet" || raw === "public" ? "mainnet" : "testnet";
+  const resolved = resolveStellarNetwork();
+  return resolved === "mainnet" ? "mainnet" : "testnet";
 }
 
 /**
@@ -104,12 +115,7 @@ export function screenForPath(pathname: string): DeepLinkScreen | null {
  * check reflects the current runtime (and stays testable via env stubs).
  */
 function isDevEnvironment(): boolean {
-  try {
-    const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-    return env?.MODE === "development" || env?.DEV === "true";
-  } catch {
-    return false;
-  }
+  return process.env.NODE_ENV === "development";
 }
 
 /**
@@ -152,4 +158,52 @@ export function sanitizeExternalUrl(raw: string | null | undefined): string | nu
   }
 
   return null;
+}
+
+/**
+ * Ordered list of IPFS gateways used for content retrieval / failover.
+ *
+ * When `NEXT_PUBLIC_PINATA_GATEWAY` is configured it is tried first, followed
+ * by the public Pinata gateway and the canonical ipfs.io gateway.
+ */
+export const IPFS_GATEWAYS: readonly string[] = (() => {
+  const gateways: string[] = [];
+  const configured = (process.env.NEXT_PUBLIC_PINATA_GATEWAY ?? "").trim();
+  if (configured) {
+    const normalized = configured.replace(/\/+$/, "");
+    gateways.push(
+      /^https?:\/\//i.test(normalized) ? normalized : `https://${normalized}`,
+    );
+  }
+  gateways.push("https://gateway.pinata.cloud", "https://ipfs.io");
+  return Object.freeze(gateways);
+})();
+
+/**
+ * Strict CIDv0 (base58btc, 46 chars, `Qm...`) / CIDv1 (base32, `b...`)
+ * matcher. Rejects slashes, whitespace, and `..` path traversal.
+ */
+const CID_PATTERN = /^(?:Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/;
+
+/** Whether `cid` is a syntactically valid CIDv0/CIDv1 string. */
+export function isValidCid(cid: string): boolean {
+  if (typeof cid !== "string") return false;
+  if (cid.includes("..") || cid.includes("/") || /\s/.test(cid)) return false;
+  return CID_PATTERN.test(cid);
+}
+
+/**
+ * Build a gateway URL for `cid`, selecting the gateway by `gatewayIndex`
+ * (wrapped modulo the number of configured gateways) so callers can fail over.
+ *
+ * Throws when `cid` is not a valid CID.
+ */
+export function buildIpfsGatewayUrl(cid: string, gatewayIndex = 0): string {
+  if (!isValidCid(cid)) {
+    throw new Error(`Invalid IPFS CID: ${String(cid)}`);
+  }
+  const count = IPFS_GATEWAYS.length;
+  const index = ((Math.trunc(gatewayIndex) % count) + count) % count;
+  const gateway = IPFS_GATEWAYS[index].replace(/\/+$/, "");
+  return `${gateway}/ipfs/${cid}`;
 }
