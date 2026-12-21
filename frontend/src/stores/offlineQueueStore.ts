@@ -12,6 +12,22 @@ export const MAX_REPLAY_ATTEMPTS = 5;
 export const BASE_BACKOFF_MS = 1000;
 export const MAX_BACKOFF_MS = 30_000;
 export const BACKOFF_JITTER_RATIO = 0.2;
+export const MAX_QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function isQueuedActionExpired(
+  action: QueuedAction,
+  now: number = Date.now(),
+): boolean {
+  const createdAt = action?.createdAt;
+  if (typeof createdAt !== "string" || createdAt.trim() === "") {
+    return true;
+  }
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) {
+    return true;
+  }
+  return now - createdMs > MAX_QUEUE_TTL_MS;
+}
 
 export function computeReplayBackoffMs(
   attempt: number,

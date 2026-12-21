@@ -57,14 +57,16 @@ if (typeof swScope.addEventListener === "function") {
   swScope.addEventListener("fetch", handleFetch);
 }
 
-// Delete every cache bucket that does not belong to the current version tag so
-// stale HTML/JS chunks from previous deploys can never be served alongside the
-// new build.
+// Delete legacy Amana cache buckets (matching the `amana-` prefix) that do not
+// belong to the current version tag so stale HTML/JS chunks from previous
+// deploys can never be served alongside the new build. Unrelated origin caches
+// are left untouched.
 async function purgeLegacyCaches() {
+  const activeCaches = [CACHE_NAME, API_CACHE_NAME];
   const keys = await caches.keys();
   await Promise.all(
     keys
-      .filter((key) => key !== CACHE_NAME && key !== API_CACHE_NAME)
+      .filter((key) => key.startsWith("amana-") && !activeCaches.includes(key))
       .map((key) => caches.delete(key))
   );
 }
