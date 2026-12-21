@@ -39,6 +39,32 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
 }
 
 /**
+ * Computes the next element that should receive focus when tabbing within
+ * `container`. Returns `null` when the container has no focusable elements.
+ */
+export function nextTrapTarget(
+  container: HTMLElement,
+  active: HTMLElement | null,
+  direction: 'forward' | 'backward',
+): HTMLElement | null {
+  const focusable = getFocusableElements(container);
+  if (focusable.length === 0) return null;
+
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const index = active ? focusable.indexOf(active) : -1;
+  const isInside = index !== -1;
+
+  if (direction === 'backward') {
+    if (!isInside || active === first) return last;
+    return focusable[index - 1];
+  }
+
+  if (!isInside || active === last) return first;
+  return focusable[index + 1];
+}
+
+/**
  * Traps keyboard focus within `container` while active.
  * Returns a release function that removes listeners and restores prior focus.
  */
@@ -71,25 +97,29 @@ export function trapFocus(
 
     if (event.key !== 'Tab') return;
 
-    const focusable = getFocusableElements(container);
-    if (focusable.length === 0) {
+    const active = document.activeElement as HTMLElement | null;
+    const direction = event.shiftKey ? 'backward' : 'forward';
+    const target = nextTrapTarget(container, active, direction);
+
+    if (!target) {
       event.preventDefault();
       container.focus();
       return;
     }
 
+    const focusable = getFocusableElements(container);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    const active = document.activeElement as HTMLElement | null;
+    const isInside = active ? container.contains(active) : false;
 
     if (event.shiftKey) {
-      if (active === first || !container.contains(active)) {
+      if (active === first || !isInside) {
         event.preventDefault();
-        last.focus();
+        target.focus();
       }
-    } else if (active === last || !container.contains(active)) {
+    } else if (active === last || !isInside) {
       event.preventDefault();
-      first.focus();
+      target.focus();
     }
   };
 
