@@ -284,3 +284,75 @@ describe("Vault Dashboard — empty state", () => {
     expect(screen.queryByText(/no trades yet/i)).not.toBeInTheDocument();
   });
 });
+
+// ── Offline fallback ───────────────────────────────────────────────────────────
+
+describe("Vault Dashboard — offline fallback", () => {
+  const CACHE_KEY = `amana:vault-cache:${AUTH_AUTHENTICATED.address}`;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(window.navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window.navigator, "onLine", {
+      configurable: true,
+      value: true,
+    });
+    window.localStorage.clear();
+  });
+
+  it("renders cached stats and recent trades with a staleness indicator when offline", async () => {
+    window.localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({
+        stats: MOCK_STATS,
+        recentTrades: MOCK_TRADES.items,
+        cachedAt: Date.now(),
+      })
+    );
+
+    mockUseAuth.mockReturnValue(AUTH_AUTHENTICATED);
+    mockGetStats.mockRejectedValue(new Error("Failed to fetch"));
+    mockList.mockRejectedValue(new Error("Failed to fetch"));
+
+    render(<VaultPage />);
+
+    await waitFor(() => expect(screen.getByTestId("vault-hero")).toBeInTheDocument());
+    expect(screen.getByTestId("release-sequence")).toBeInTheDocument();
+    expect(screen.getByTestId("vault-value")).toBeInTheDocument();
+    expect(screen.getByTestId("staleness-indicator")).toBeInTheDocument();
+  });
+
+  it("does not throw a ReferenceError when offline fetch fails", async () => {
+    const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+
+    window.localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({
+        stats: MOCK_STATS,
+        recentTrades: MOCK_TRADES.items,
+        cachedAt: Date.now(),
+      })
+    );
+
+    mockUseAuth.mockReturnValue(AUTH_AUTHENTICATED);
+    mockGetStats.mockRejectedValue(new Error("Failed to fetch"));
+    mockList.mockRejectedValue(new Error("Failed to fetch"));
+
+    expect(() => render(<VaultPage />)).not.toThrow();
+
+    await waitFor(() => expect(screen.getByTestId("staleness-indicator")).toBeInTheDocument());
+
+    const referenceErrors = consoleErrorSpy.mock.calls.filter((call) =>
+      call.some((arg) => arg instanceof Error && arg.name === "ReferenceError")
+    );
+    expect(referenceErrors).toHaveLength(0);
+
+    consoleErrorSpy.mockRestore();
+  });
+});

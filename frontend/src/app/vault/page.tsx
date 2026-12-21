@@ -2,7 +2,7 @@
 import { t as translateCopy } from "@/lib/i18n";
 
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signTransaction } from "@stellar/freighter-api";
@@ -15,7 +15,7 @@ import {
   VaultValueCard,
   YieldChart,
 } from "@/components/vault";
-import { DriverManifestForm, LoadingState, type DriverManifestData } from "@/components/ui";
+import { DriverManifestForm, LoadingState, StalenessIndicator, type DriverManifestData } from "@/components/ui";
 import { CollateralBreakdown } from "@/components/vault/CollateralBreakdown";
 import { useAuth } from "@/hooks/useAuth";
 import { formatDate } from "@/lib/i18n";
@@ -75,6 +75,9 @@ export default function VaultPage() {
   const [recentTrades, setRecentTrades] = useState<TradeListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [usingCache, setUsingCache] = useState(false);
+  const cacheKey = useMemo(() => `amana:vault-cache:${address ?? "anon"}`, [address]);
 
   const [isManifestOpen, setIsManifestOpen] = useState(false);
   const [manifestData, setManifestData] = useState<DriverManifestData | null>(null);
@@ -101,11 +104,29 @@ export default function VaultPage() {
         localStorage.setItem(cacheKey, JSON.stringify({ stats: statsData, trades: tradesData }));
       } catch {}
     } catch (err) {
+      const isOffline = offline || (typeof navigator !== "undefined" && navigator.onLine === false);
+      if (isOffline) {
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached) as {
+              stats?: TradeStatsResponse;
+              trades?: TradeListResponse;
+            };
+            if (parsed.stats) setStats(parsed.stats);
+            if (parsed.trades) setRecentTrades(parsed.trades);
+            setUsingCache(true);
+            setOffline(true);
+            setError(null);
+            return;
+          }
+        } catch {}
+      }
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load vault data");
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [token]);
+  }, [token, offline, cacheKey]);
 
   // Silent 60s poll; suspended while the tab is hidden, refreshed on re-focus.
   useEffect(() => {
@@ -366,6 +387,13 @@ export default function VaultPage() {
           </div>
         )}
 
+        {/* Staleness banner when serving cached data */}
+        {usingCache && !loading && (
+          <StalenessIndicator
+            label="You're offline. Showing last known vault balances."
+          />
+        )}
+
         {/* Error state with retry */}
         {error && !loading && (
           <div
@@ -402,7 +430,7 @@ export default function VaultPage() {
         )}
 
         {/* Main content — hidden while loading */}
-        {!loading && !error && (
+        {!loading && (!error || usingCache) && (
           <>
             {/* Driver manifest */}
             <div className="rounded-2xl border border-border-default bg-card p-4 md:p-5">
