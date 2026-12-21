@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import DashboardPage from "@/app/dashboard/page";
 import { api } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
+import { useUIStore } from "@/store/uiStore";
 
 jest.mock("@/hooks/useAuth");
 jest.mock("@/lib/api", () => ({
@@ -30,6 +31,7 @@ function makeTrade(status: string, tradeId: string) {
 describe("Dashboard completed trade count", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    useUIStore.setState({ currencyDisplay: "USDC" });
     mockUseAuth.mockReturnValue({ token: "token", isAuthenticated: true } as ReturnType<typeof useAuth>);
     mockGetStats.mockResolvedValue({ totalTrades: 5, totalVolume: 500, openTrades: 1 });
     mockListTrades
@@ -52,5 +54,32 @@ describe("Dashboard completed trade count", () => {
 
     await waitFor(() => expect(mockListTrades).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("2", { exact: true })).toBeInTheDocument();
+  });
+
+  it("retries in place without reloading the page", async () => {
+    const reloadSpy = jest.fn();
+    Object.defineProperty(window, "location", {
+      value: { ...window.location, reload: reloadSpy },
+      writable: true,
+    });
+
+    mockGetStats.mockRejectedValueOnce(new Error("boom"));
+    mockGetStats.mockResolvedValueOnce({ totalTrades: 5, totalVolume: 500, openTrades: 1 });
+
+    render(<DashboardPage />);
+
+    const retryButton = await screen.findByRole("button", { name: /try again/i });
+    fireEvent.click(retryButton);
+
+    await waitFor(() => expect(mockGetStats).toHaveBeenCalledTimes(2));
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders Total Volume using the selected currency display", async () => {
+    useUIStore.setState({ currencyDisplay: "NGN" });
+
+    render(<DashboardPage />);
+
+    expect(await screen.findByText(/₦/)).toBeInTheDocument();
   });
 });

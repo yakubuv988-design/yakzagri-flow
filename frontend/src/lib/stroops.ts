@@ -37,3 +37,23 @@ export function computeFee(total: number, bps = 100): { fee: number; net: number
   const fee = feeStroops(t, bps);
   return { fee: Number(fromStroops(fee)), net: Number(fromStroops(t - fee)) };
 }
+
+/**
+ * Split a total amount by basis points (e.g. 5000 = 50%, 7000 = 70%) in integer
+ * stroops, rounding half up. Returns the seller payout and the buyer refund so
+ * the two parts always sum back to the original total.
+ */
+export function splitPayout(
+  total: number | string,
+  sellerBps: number,
+): { seller: number; buyer: number; sellerStroops: bigint; buyerStroops: bigint } {
+  const totalStroops = toStroops(total);
+  const sellerStroops = (totalStroops * BigInt(sellerBps) * 2n + 10_000n) / 20_000n;
+  const buyerStroops = totalStroops - sellerStroops;
+  return {
+    seller: Number(fromStroops(sellerStroops)),
+    buyer: Number(fromStroops(buyerStroops)),
+    sellerStroops,
+    buyerStroops,
+  };
+}
