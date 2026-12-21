@@ -22,19 +22,48 @@ export function Toast({
   const [isPaused, setIsPaused] = useState(false);
   // Milliseconds left before auto-dismiss, preserved across pause/resume.
   const remainingRef = useRef(duration);
+  const isClosingRef = useRef(false);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countdownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timerStartedAtRef = useRef<number | null>(null);
+  const isHoveredRef = useRef(false);
+  const isFocusedRef = useRef(false);
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
+    if (countdownRef.current) clearTimeout(countdownRef.current);
+    countdownRef.current = null;
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
     timeoutRef.current = null;
     timerStartedAtRef.current = null;
     setIsClosing(true);
     // Wait for the slide-out/fade-out animation to finish before actually removing it
-    setTimeout(() => {
+    timeoutRef.current = setTimeout(() => {
+      timeoutRef.current = null;
       onClose(id);
     }, 300); // 300ms matches our transition duration
   }, [id, onClose]);
+
+  const pauseTimer = useCallback(() => {
+    if (countdownRef.current) {
+      clearTimeout(countdownRef.current);
+      countdownRef.current = null;
+    }
+    if (timerStartedAtRef.current !== null) {
+      remainingRef.current = Math.max(
+        0,
+        remainingRef.current - (Date.now() - timerStartedAtRef.current)
+      );
+      timerStartedAtRef.current = null;
+    }
+    setIsPaused(true);
+  }, []);
+
+  const resumeTimer = useCallback(() => {
+    if (isClosingRef.current) return;
+    setIsPaused(false);
+  }, []);
 
   // Reset the countdown whenever the duration prop changes.
   useEffect(() => {
@@ -44,17 +73,42 @@ export function Toast({
   // Auto-dismiss countdown. Pauses while the toast is hovered or holds focus
   // (WCAG 2.2.1 Timing Adjustable) and resumes with the remaining time on leave.
   useEffect(() => {
-    if (duration <= 0 || isPaused) return;
-    const startedAt = Date.now();
-    const timer = setTimeout(() => {
+    if (duration <= 0 || isPaused || isClosing) return;
+    timerStartedAtRef.current = Date.now();
+    countdownRef.current = setTimeout(() => {
+      countdownRef.current = null;
+      timerStartedAtRef.current = null;
       remainingRef.current = 0;
       handleClose();
     }, remainingRef.current);
     return () => {
-      clearTimeout(timer);
-      remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - startedAt));
+      if (countdownRef.current) {
+        clearTimeout(countdownRef.current);
+        countdownRef.current = null;
+      }
+      if (timerStartedAtRef.current !== null) {
+        remainingRef.current = Math.max(
+          0,
+          remainingRef.current - (Date.now() - timerStartedAtRef.current)
+        );
+        timerStartedAtRef.current = null;
+      }
     };
-  }, [duration, isPaused, handleClose]);
+  }, [duration, isPaused, isClosing, handleClose]);
+
+  // Clear all active timeouts on unmount to avoid state updates afterwards.
+  useEffect(() => {
+    return () => {
+      if (countdownRef.current) {
+        clearTimeout(countdownRef.current);
+        countdownRef.current = null;
+      }
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const IconMap = {
     success: CheckCircle,
@@ -120,10 +174,6 @@ export function Toast({
       )}
       role="group"
       aria-labelledby={title ? titleId : undefined}
-      onMouseEnter={() => setIsPaused(true)}
-      onMouseLeave={() => setIsPaused(false)}
-      onFocus={() => setIsPaused(true)}
-      onBlur={() => setIsPaused(false)}
     >
       <Icon className={clsx("h-6 w-6 shrink-0", iconColors[type])} />
       <div className="flex-1 pt-0.5">

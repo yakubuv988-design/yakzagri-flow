@@ -18,9 +18,11 @@ import {
   getCacheUsageBytes,
   QUOTA_BYTES,
 } from "@/lib/offlineCache";
-
-const IDB_NAME = "handsoff-offline";
-const IDB_STORE = "offlineQueue";
+import {
+  listQueueEntries,
+  enqueueMutation,
+  clearQueue,
+} from "@/lib/offline/db";
 
 interface QueueEntry {
   key: string;
@@ -37,73 +39,21 @@ function summarize(value: unknown): string {
   }
 }
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(IDB_NAME);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
 async function readQueueEntries(): Promise<QueueEntry[]> {
   if (typeof indexedDB === "undefined") return [];
-  const db = await openDb();
-  try {
-    if (!db.objectStoreNames.contains(IDB_STORE)) return [];
-    return await new Promise<QueueEntry[]>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readonly");
-      const store = tx.objectStore(IDB_STORE);
-      const entries: QueueEntry[] = [];
-      const cursorReq = store.openCursor();
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (cursor) {
-          entries.push({ key: String(cursor.key), summary: summarize(cursor.value) });
-          cursor.continue();
-        } else {
-          resolve(entries);
-        }
-      };
-      cursorReq.onerror = () => reject(cursorReq.error);
-    });
-  } finally {
-    db.close();
-  }
+  const entries = await listQueueEntries();
+  return entries.map((entry) => ({
+    key: String(entry.id),
+    summary: summarize(entry),
+  }));
 }
 
 async function injectMutation(): Promise<void> {
   if (typeof indexedDB === "undefined") return;
-  const db = await openDb();
-  try {
-    if (!db.objectStoreNames.contains(IDB_STORE)) return;
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(
-        { type: "dev-test", payload: { at: Date.now() }, createdAt: Date.now() },
-        `dev-test-${Date.now()}`,
-      );
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function clearQueue(): Promise<void> {
-  if (typeof indexedDB === "undefined") return;
-  const db = await openDb();
-  try {
-    if (!db.objectStoreNames.contains(IDB_STORE)) return;
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
+  await enqueueMutation({
+    type: "dev-test",
+    payload: { at: Date.now() },
+  });
 }
 
 export function OfflineCacheFixtures() {

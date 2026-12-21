@@ -98,6 +98,8 @@ export function TradeProvider({
   const [step, setStep] = useState(1);
   const [resetVersion, setResetVersion] = useState(0);
   const persistedResetVersion = useRef(0);
+  const [draft, setDraft] = useState<{ data: TradeData; step: number } | null>(null);
+  const dirty = useRef(false);
   const [data, setData] = useState<TradeData>(() => {
     let base: TradeData = defaults;
     if (typeof window !== "undefined") {
@@ -115,19 +117,22 @@ export function TradeProvider({
     return initialData ? { ...base, ...initialData } : base;
   });
 
-  // Persist draft locally — survives refresh/restart, replays via offline queue
+  // Persist draft locally — survives refresh/restart, replays via offline queue.
+  // Only writes once the user has actually edited something, and never while a
+  // recovered draft is awaiting the user's Resume/Discard decision.
   useEffect(() => {
     if (persistedResetVersion.current !== resetVersion) {
       persistedResetVersion.current = resetVersion;
       return;
     }
+    if (!dirty.current || draft !== null) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ data, step, savedAt: new Date().toISOString() }));
     } catch {}
     try {
       sessionStorage.setItem(SESSION_KEY, JSON.stringify({ data, step }));
     } catch {}
-  }, [data, step, resetVersion]);
+  }, [data, step, resetVersion, draft]);
 
   // Rehydrate from sessionStorage when the tab becomes visible again
   useEffect(() => {
@@ -167,14 +172,14 @@ export function TradeProvider({
 
   // Debounced auto-save: 2s after the last edit.
   useEffect(() => {
-    if (!dirty.current) return;
+    if (!dirty.current || draft !== null) return;
     const id = setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ data, step, savedAt: new Date().toISOString() }));
       } catch {}
     }, 2000);
     return () => clearTimeout(id);
-  }, [data, step]);
+  }, [data, step, draft]);
 
   const update = (partial: Partial<TradeData>) => {
     dirty.current = true;
@@ -184,6 +189,7 @@ export function TradeProvider({
 
   const resumeDraft = () => {
     if (!draft) return;
+    dirty.current = true;
     setData(draft.data);
     setStep(draft.step);
     setDraft(null);
@@ -201,6 +207,7 @@ export function TradeProvider({
     setDraft(null);
     setData(defaults);
     setStep(1);
+    setResetVersion((v) => v + 1);
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {}

@@ -1,8 +1,43 @@
 import { z } from "zod";
 import { StrKey } from "@stellar/stellar-sdk";
-import DOMPurify from "dompurify";
+import { t } from "@/lib/i18n";
+import { FRSC_PLATE_REGEX } from "@/app/trades/create/validation";
 
 const SECRET_KEY_MESSAGE = "Never enter your private secret key";
+
+/**
+ * Strips HTML/script tags and dangerous content from a string.
+ * SSR-safe: in Node (no `window`) it uses a regex-based sanitizer;
+ * in the browser it lazily loads DOMPurify.
+ */
+const sanitizeHtml = (value: string): string => {
+  if (typeof window !== "undefined") {
+    // Lazy require so SSR/Node never evaluates dompurify at module load time.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const DOMPurify = require("dompurify");
+    const purifier = DOMPurify.default ?? DOMPurify;
+    return purifier.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] });
+  }
+  return value
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/javascript:/gi, "");
+};
+
+/** Zod schema for a sanitized, length-bounded notes field. */
+export const sanitizedNotes = (maxLength: number, message: string) =>
+  z
+    .string()
+    .transform((value) => sanitizeHtml(value))
+    .refine((value) => value.length <= maxLength, { message });
+
+/** Nigerian FRSC license plate schema. */
+export const PlateNumberSchema = z
+  .string()
+  .trim()
+  .regex(FRSC_PLATE_REGEX, t("validation.invalidPlateNumber"));
+=======
 
 /**
  * Detects a Stellar secret key (56-char base32 string starting with `S`).
@@ -50,6 +85,21 @@ export const TradeSchema = z.object({
   status: z.string().min(1, t("validation.statusRequired")),
   createdAt: z.string().min(1, t("validation.createdAtRequired")),
   updatedAt: z.string().min(1, t("validation.updatedAtRequired")),
+}).superRefine((data, ctx) => {
+  if (data.buyerLossBps + data.sellerLossBps !== 10000) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: t("validation.lossBpsMustSumTo10000"),
+      path: ["sellerLossBps"],
+    });
+  }
+  if (data.buyerAddress.trim() === data.sellerAddress.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: t("validation.buyerSellerAddressesMustDiffer"),
+      path: ["sellerAddress"],
+    });
+  }
 });
 
 export type Trade = z.infer<typeof TradeSchema>;
